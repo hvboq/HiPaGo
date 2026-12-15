@@ -5,7 +5,7 @@
 import { spawn, execSync } from 'node:child_process';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { readdirSync, statSync } from 'node:fs';
+import { existsSync, readdirSync, statSync } from 'node:fs';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const napiDir = join(root, 'crates/bypass-napi');
@@ -43,12 +43,12 @@ if (hasNode) {
 }
 if (needsBuild) {
   try {
-    if (!hasNode) {
+    if (!existsSync(join(napiDir, 'node_modules'))) {
       console.log('[bypass] Installing napi-rs/cli...');
-      execSync('npm install', { cwd: napiDir, stdio: 'inherit' });
+      execSync('corepack pnpm install --frozen-lockfile', { cwd: napiDir, stdio: 'inherit' });
     }
     if (!hasNode) console.log('[bypass] Building napi addon (first time)...');
-    execSync('npx napi build --release --platform', {
+    execSync('corepack pnpm exec napi build --release --platform', {
       cwd: napiDir,
       stdio: 'inherit',
     });
