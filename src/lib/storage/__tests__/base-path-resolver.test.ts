@@ -61,6 +61,36 @@ describe('sanitizeGalleryTitle', () => {
     // ':::' → '___' (3 underscores, not empty)
     expect(sanitizeGalleryTitle(':::')).toBe('___');
   });
+
+  it('rejects dot-only traversal names and strips trailing dots/spaces illegal on Windows/SAF', () => {
+    expect(sanitizeGalleryTitle('.')).toBe('gallery');
+    expect(sanitizeGalleryTitle('..')).toBe('gallery');
+    expect(sanitizeGalleryTitle('...')).toBe('gallery');
+    expect(sanitizeGalleryTitle('My Story...')).toBe('My Story');
+    expect(sanitizeGalleryTitle('Title. ')).toBe('Title');
+  });
+
+  it('prefixes Windows reserved device names and strips DEL (0x7f)', () => {
+    expect(sanitizeGalleryTitle('CON')).toBe('_CON');
+    expect(sanitizeGalleryTitle('nul.txt')).toBe('_nul.txt');
+    expect(sanitizeGalleryTitle('COM1')).toBe('_COM1');
+    expect(sanitizeGalleryTitle('lpt9')).toBe('_lpt9');
+    expect(sanitizeGalleryTitle('a\x7fb')).toBe('a_b');
+  });
+
+  it('bounds long UTF-8 titles within safe filesystem component byte limits without splitting surrogates', () => {
+    const longJapanese = 'あ'.repeat(120); // 360 UTF-8 bytes (> 255-byte FS limit)
+    const sanitized = sanitizeGalleryTitle(longJapanese);
+    const bytes = new TextEncoder().encode(sanitized).byteLength;
+    expect(bytes).toBeLessThanOrEqual(180);
+    expect(bytes).toBeGreaterThan(0);
+
+    const longEmoji = '😀'.repeat(80); // surrogate pairs (4 UTF-8 bytes each)
+    const sanitizedEmoji = sanitizeGalleryTitle(longEmoji);
+    expect(new TextEncoder().encode(sanitizedEmoji).byteLength).toBeLessThanOrEqual(180);
+    // No unpaired surrogate halves at the end
+    expect(/[\uD800-\uDBFF]$/.test(sanitizedEmoji)).toBe(false);
+  });
 });
 
 describe('galleryFolderName', () => {

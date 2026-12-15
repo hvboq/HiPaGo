@@ -26,9 +26,41 @@ import { galleryFolderName } from '@/lib/storage/base-path-resolver';
 import { isAndroid, isTauri } from './platform';
 import type { DBDownload } from '@/lib/db/schema';
 
-/** Sanitize a string for use as a filename/folder component. */
+const WINDOWS_RESERVED_FILENAME = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i;
+const MAX_SANITIZED_FILENAME_BYTES = 180;
+
+function truncateUtf8Bytes(input: string, maxBytes: number): string {
+  const encoder = new TextEncoder();
+  if (encoder.encode(input).byteLength <= maxBytes) return input;
+  let result = '';
+  let byteCount = 0;
+  for (const ch of input) {
+    const chBytes = encoder.encode(ch).byteLength;
+    if (byteCount + chBytes > maxBytes) break;
+    result += ch;
+    byteCount += chBytes;
+  }
+  return result;
+}
+
+/** Sanitize a string for use as a filename/folder component across Windows, POSIX, and SAF. */
 export function sanitizeFilename(name: string): string {
-  return name.replace(/[<>:"/\\|?*\x00-\x1f]/g, '_').trim() || 'gallery';
+  let safe = name
+    .replace(/[<>:"/\\|?*\x00-\x1f\x7f]/g, '_')
+    .trim()
+    .replace(/[. ]+$/g, '');
+
+  if (!safe || safe === '.' || safe === '..') return 'gallery';
+
+  if (WINDOWS_RESERVED_FILENAME.test(safe)) {
+    safe = `_${safe}`;
+  }
+
+  safe = truncateUtf8Bytes(safe, MAX_SANITIZED_FILENAME_BYTES)
+    .trim()
+    .replace(/[. ]+$/g, '');
+
+  return safe || 'gallery';
 }
 
 function padIndex(idx: number, total: number): string {

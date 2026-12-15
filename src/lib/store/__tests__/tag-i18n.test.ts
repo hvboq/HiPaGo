@@ -102,6 +102,17 @@ describe('TagI18nStore', () => {
       expect(store.getState().loadedLocale).toBe('ko');
     });
 
+    it('discards an older in-flight loadLocale("ko") when a newer loadLocale("en") finishes first', async () => {
+      mockKoJson.default = SAMPLE_KO_JSON;
+
+      const olderKo = store.getState().loadLocale('ko');
+      await store.getState().loadLocale('en');
+      await olderKo;
+
+      expect(store.getState().loadedLocale).toBe('en');
+      expect(store.getState().nameToLocal.size).toBe(0);
+    });
+
     it('loadLocale("ko") loads ko.ai.json if it exists, AI translations fill gaps only', async () => {
       mockKoJson.default = SAMPLE_KO_JSON;
       mockKoAiJson.default = SAMPLE_KO_AI_JSON;

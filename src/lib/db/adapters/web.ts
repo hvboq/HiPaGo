@@ -78,13 +78,16 @@ export class WebAdapter implements DbAdapter {
 
   async query<T>(sql: string, params: unknown[] = []): Promise<T[]> {
     const stmt = this.db.prepare(sql);
-    stmt.bind(params);
-    const rows: T[] = [];
-    while (stmt.step()) {
-      rows.push(stmt.getAsObject() as T);
+    try {
+      stmt.bind(params);
+      const rows: T[] = [];
+      while (stmt.step()) {
+        rows.push(stmt.getAsObject() as T);
+      }
+      return rows;
+    } finally {
+      stmt.free();
     }
-    stmt.free();
-    return rows;
   }
 
   async exec(sql: string): Promise<void> {
@@ -113,7 +116,10 @@ export class WebAdapter implements DbAdapter {
       this.saveTimer = null;
       if (this.dirty) {
         this.dirty = false;
-        this.persist().catch((e) => console.warn('[db] Persist failed:', e));
+        this.persist().catch((e) => {
+          this.dirty = true;
+          console.warn('[db] Persist failed:', e);
+        });
       }
     }, 1000);
   }
@@ -122,6 +128,7 @@ export class WebAdapter implements DbAdapter {
   async persist(): Promise<void> {
     const data = this.db.export();
     await saveToIndexedDB(data);
+    this.dirty = false;
   }
 }
 
@@ -161,10 +168,16 @@ async function loadFromIndexedDB(): Promise<Uint8Array | null> {
 
 async function saveToIndexedDB(data: Uint8Array): Promise<void> {
   const idb = await openIDB();
-  return new Promise((resolve, reject) => {
-    const tx = idb.transaction(IDB_STORE, 'readwrite');
-    tx.objectStore(IDB_STORE).put(data, IDB_KEY);
-    tx.oncomplete = () => resolve();
-    tx.onerror = () => reject(tx.error);
-  });
+  try {
+    await new Promise<void>((resolve, reject) => {
+      const tx = idb.transaction(IDB_STORE, 'readwrite');
+      const req = tx.objectStore(IDB_STORE).put(data, IDB_KEY);
+      req.onerror = () => reject(req.error ?? new Error('IndexedDB write failed'));
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error ?? new Error('IndexedDB write transaction failed'));
+      tx.onabort = () => reject(tx.error ?? new Error('IndexedDB write transaction aborted'));
+    });
+  } finally {
+    idb.close();
+  }
 }

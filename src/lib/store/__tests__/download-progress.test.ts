@@ -4259,6 +4259,28 @@ describe('queue actions (AC-001 / Task B)', () => {
     expect(downloadRows.get(97)?.status).toBe('queued');
   });
 
+  it('pauseAll does not convert a failed row with a residual nativeRunId into a paused queue item', async () => {
+    androidFlag = true;
+    const runId = testRunId(98);
+    downloadRows.set(98, {
+      status: 'failed',
+      lastError: 'Network error',
+      pageCount: 2,
+      queuePosition: null,
+      nativeRunId: runId,
+    });
+    workerCurrentRuns.set('98', runId);
+
+    await useDownloadProgressStore.getState().pauseAll();
+
+    expect(downloadRows.get(98)?.status).toBe('failed');
+    expect(downloadRows.get(98)?.lastError).toBe('Network error');
+    expect(downloadRows.get(98)?.queuePosition).toBeNull();
+    expect(useDownloadProgressStore.getState().queue).not.toContainEqual(
+      expect.objectContaining({ id: 98 }),
+    );
+  });
+
   it('resume re-drives the processor and continues a paused item', async () => {
     queue.push({ id: 9, pageCount: 2, paused: true });
     downloadRows.set(9, { status: 'paused', pageCount: 2, queuePosition: 9 });

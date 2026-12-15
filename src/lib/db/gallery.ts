@@ -247,11 +247,17 @@ export async function cleanupStaleCache(days = 30): Promise<number> {
 
     const cutoff = new Date(Date.now() - days * 24 * 60 * 60 * 1000).toISOString();
 
-    // Get stale gallery IDs (exclude favorites)
+    // Get stale gallery IDs (exclude favorites, downloads, and history so
+    // offline metadata and local history filtering remain intact)
     const stale = await transactionDb.query<{ id: number }>(
       `SELECT g.id FROM gallery g
        LEFT JOIN favorites f ON g.id = f.galleryId
-       WHERE g.updatedAt < ? AND f.galleryId IS NULL`,
+       LEFT JOIN download d ON g.id = d.galleryId
+       LEFT JOIN history h ON g.id = h.galleryId
+       WHERE g.updatedAt < ?
+         AND f.galleryId IS NULL
+         AND d.galleryId IS NULL
+         AND h.galleryId IS NULL`,
       [cutoff],
     );
     if (stale.length === 0) return 0;

@@ -893,6 +893,7 @@ async function finalizeSpecificNativeRun(row: DBDownload): Promise<boolean> {
 async function pauseAndroidNativeRun(row: DBDownload): Promise<boolean> {
   const runId = row.nativeRunId;
   if (!runId) return false;
+  if (row.status === 'failed' || row.status === 'complete') return false;
   if (await finalizeSpecificNativeRun(row)) return true;
   const result = await cancelAndroidNativeWork(row.galleryId, runId);
   if (!(await confirmNativeRunStopped(row.galleryId, runId, result))) return false;
@@ -2687,7 +2688,7 @@ export const useDownloadProgressStore = create<DownloadProgressState>()((set, ge
         } else {
           // Not-yet-started queued item → just hold it.
           const row = await getDownload(id).catch(() => null);
-          if (row?.nativeRunId) {
+          if (row?.nativeRunId && row.status !== 'failed' && row.status !== 'complete') {
             pausingClaimed.add(id);
             if (await pauseAndroidNativeRun(row)) {
               setEntry(id, null);
@@ -2774,7 +2775,10 @@ export const useDownloadProgressStore = create<DownloadProgressState>()((set, ge
         if (row.status === 'queued') targetIds.add(row.galleryId);
       }
       for (const row of lifecycleRows) {
-        if (row.status === 'downloading' || row.nativeRunId != null) {
+        if (
+          row.status === 'downloading' ||
+          ((row.status === 'queued' || row.status === 'paused') && row.nativeRunId != null)
+        ) {
           targetIds.add(row.galleryId);
         }
       }

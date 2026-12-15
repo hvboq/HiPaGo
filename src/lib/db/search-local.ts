@@ -243,6 +243,30 @@ export async function searchLocalGalleryIdsByTitle(titleQuery: string): Promise<
   return rows.map((r) => r.id).sort((a, b) => b - a);
 }
 
+async function resolveFilterTagIds(
+  db: SearchDb,
+  tags: Array<{ type: TagType; name: string }>,
+): Promise<number[] | null> {
+  const tagIds = new Set<number>();
+  for (const tag of tags) {
+    const typeByte = TAG_TYPE_TO_BYTE[tag.type];
+    if (typeByte === undefined) return null;
+    let found = await db.query<{ tagId: number }>(
+      'SELECT tagId FROM tag WHERE type = ? AND name = ?',
+      [typeByte, tag.name],
+    );
+    if (found.length === 0 && tag.name.includes('_')) {
+      found = await db.query<{ tagId: number }>(
+        'SELECT tagId FROM tag WHERE type = ? AND name = ?',
+        [typeByte, tag.name.replace(/_/g, ' ')],
+      );
+    }
+    if (found.length === 0) return null;
+    tagIds.add(found[0].tagId);
+  }
+  return Array.from(tagIds);
+}
+
 export async function filterHistoryByTags(
   tags: Array<{ type: TagType; name: string }>,
   titleQuery?: string,
@@ -257,17 +281,9 @@ export async function filterHistoryByTags(
     return rows.map((r) => r.galleryId);
   }
 
-  // Resolve tag names to tagIds
-  const tagIds: number[] = [];
-  for (const tag of tags) {
-    const typeByte = TAG_TYPE_TO_BYTE[tag.type];
-    const found = await db.query<{ tagId: number }>(
-      'SELECT tagId FROM tag WHERE type = ? AND name = ?',
-      [typeByte, tag.name],
-    );
-    if (found.length === 0) return [];
-    tagIds.push(found[0].tagId);
-  }
+  // Resolve tag names to unique tagIds (normalizing underscore search forms to space DB names)
+  const tagIds = await resolveFilterTagIds(db, tags);
+  if (tagIds === null) return [];
 
   const titleLike = titleQuery ? '%' + titleQuery.toLowerCase() + '%' : null;
 
@@ -329,17 +345,9 @@ export async function filterFavoritesByTags(
     return rows.map((r) => r.galleryId);
   }
 
-  // Resolve tag names to tagIds
-  const tagIds: number[] = [];
-  for (const tag of tags) {
-    const typeByte = TAG_TYPE_TO_BYTE[tag.type];
-    const found = await db.query<{ tagId: number }>(
-      'SELECT tagId FROM tag WHERE type = ? AND name = ?',
-      [typeByte, tag.name],
-    );
-    if (found.length === 0) return [];
-    tagIds.push(found[0].tagId);
-  }
+  // Resolve tag names to unique tagIds (normalizing underscore search forms to space DB names)
+  const tagIds = await resolveFilterTagIds(db, tags);
+  if (tagIds === null) return [];
 
   const titleLike = titleQuery ? '%' + titleQuery.toLowerCase() + '%' : null;
 

@@ -180,6 +180,8 @@ function mergeI18nData(manual: I18nJson, ai: I18nJson): I18nJson {
 }
 
 export function createTagI18nStore() {
+  let loadSeq = 0;
+
   return create<TagI18nState>()((set, get) => ({
     nameToLocal: new Map(),
     localToNames: new Map(),
@@ -188,10 +190,12 @@ export function createTagI18nStore() {
     loadedLocale: null,
 
     async loadLocale(lang: string) {
+      const seq = ++loadSeq;
       const [manualData, aiData] = await Promise.all([
         importJson(lang, ''),
         importJson(lang, '.ai'),
       ]);
+      if (seq !== loadSeq) return;
 
       if (!manualData && !aiData) {
         set({

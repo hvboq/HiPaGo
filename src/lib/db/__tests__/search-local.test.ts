@@ -5,6 +5,8 @@ import {
   searchLocalTags,
   searchLocalGalleryIdsByTag,
   searchLocalGalleryIdsByTitle,
+  filterHistoryByTags,
+  filterFavoritesByTags,
   hasLocalSearchData,
 } from '../search-local';
 import { TagType, TAG_TYPE_TO_BYTE } from '@/lib/utils/types';
@@ -801,5 +803,71 @@ describe('searchLocalTags empty query hybrid ranking', () => {
     expect(idxWithRef).toBeGreaterThanOrEqual(0);
     // with_ref (3 gallery refs) should rank before no_ref (0 refs)
     expect(idxWithRef).toBeLessThan(idxNoRef);
+  });
+});
+
+describe('filterFavoritesByTags and filterHistoryByTags', () => {
+  it('matches multi-word space-separated DB tags when queried with underscores', async () => {
+    const db = getDb();
+    const rTag = await db.execute('INSERT INTO tag (type, name, count) VALUES (?, ?, ?)', [
+      TAG_TYPE_TO_BYTE[TagType.FEMALE],
+      'big breasts',
+      1000,
+    ]);
+    await db.execute(
+      'INSERT INTO gallery (id, type, title, date, thumbnail, url, updatedAt) VALUES (?, ?, ?, ?, ?, ?, ?)',
+      [500, 1, 'Multi Word Tag Gallery', '2024-01-01', '', '', ''],
+    );
+    await db.execute('INSERT INTO gallery_tag (id, tagId) VALUES (?, ?)', [
+      500,
+      rTag.lastInsertRowId,
+    ]);
+    await db.execute('INSERT INTO favorites (galleryId, addedAt) VALUES (?, ?)', [
+      500,
+      '2024-01-02T00:00:00.000Z',
+    ]);
+    await db.execute(
+      'INSERT INTO history (galleryId, lastPage, totalPages, readerMode, viewedAt) VALUES (?, ?, ?, ?, ?)',
+      [500, 1, 10, 'page', '2024-01-02T00:00:00.000Z'],
+    );
+
+    expect(await filterFavoritesByTags([{ type: TagType.FEMALE, name: 'big_breasts' }])).toEqual([
+      500,
+    ]);
+    expect(await filterHistoryByTags([{ type: TagType.FEMALE, name: 'big_breasts' }])).toEqual([
+      500,
+    ]);
+  });
+
+  it('deduplicates repeated tag filters instead of returning empty results', async () => {
+    const db = getDb();
+    const rTag = await db.execute('INSERT INTO tag (type, name, count) VALUES (?, ?, ?)', [
+      TAG_TYPE_TO_BYTE[TagType.FEMALE],
+      'loli',
+      500,
+    ]);
+    await db.execute(
+      'INSERT INTO gallery (id, type, title, date, thumbnail, url, updatedAt) VALUES (?, ?, ?, ?, ?, ?, ?)',
+      [501, 1, 'Duplicate Tag Gallery', '2024-01-01', '', '', ''],
+    );
+    await db.execute('INSERT INTO gallery_tag (id, tagId) VALUES (?, ?)', [
+      501,
+      rTag.lastInsertRowId,
+    ]);
+    await db.execute('INSERT INTO favorites (galleryId, addedAt) VALUES (?, ?)', [
+      501,
+      '2024-01-02T00:00:00.000Z',
+    ]);
+    await db.execute(
+      'INSERT INTO history (galleryId, lastPage, totalPages, readerMode, viewedAt) VALUES (?, ?, ?, ?, ?)',
+      [501, 1, 10, 'page', '2024-01-02T00:00:00.000Z'],
+    );
+
+    const dupes = [
+      { type: TagType.FEMALE, name: 'loli' },
+      { type: TagType.FEMALE, name: 'loli' },
+    ];
+    expect(await filterFavoritesByTags(dupes)).toEqual([501]);
+    expect(await filterHistoryByTags(dupes)).toEqual([501]);
   });
 });

@@ -4,6 +4,7 @@ import { render, fireEvent, act } from '@testing-library/react';
 import { FilterBar } from '../FilterBar';
 import { useDbStatusStore } from '@/lib/store/db-status';
 import { useSettingsStore } from '@/lib/store/settings';
+import { useTagI18nStore } from '@/lib/store/tag-i18n';
 import type { Suggestion } from '@/lib/utils/types';
 
 const { mockSearchLocalTags, mockGetSuggestionsForQuery } = vi.hoisted(() => ({
@@ -743,5 +744,71 @@ describe('FilterBar integration', () => {
     });
 
     expect(getMainInput(container).value).toBe('여자:로리 ');
+  });
+
+  it('normalizes multi-word English tag tokens to display spaces for local DB filtering', () => {
+    const onFilterChange = vi.fn();
+    const { container } = render(
+      <FilterBar onFilterChange={onFilterChange} placeholder="Search..." />,
+    );
+    const mainInput = getMainInput(container);
+
+    act(() => {
+      fireEvent.change(mainInput, { target: { value: 'female:big_breasts' } });
+    });
+    act(() => {
+      vi.runAllTimers();
+    });
+
+    const lastCall = onFilterChange.mock.calls[onFilterChange.mock.calls.length - 1][0];
+    expect(lastCall.tags).toEqual([{ type: 'female', name: 'big breasts' }]);
+    expect(lastCall.titleQuery).toBe('');
+  });
+
+  it('resolves Korean type-qualified filter tokens to English tags instead of titleQuery', () => {
+    useTagI18nStore.setState({
+      nameToLocal: new Map([['female:big breasts', '큰 가슴']]),
+      localToNames: new Map([['큰 가슴', ['female:big breasts']]]),
+      searchIndex: [],
+      isLoaded: true,
+    });
+    const onFilterChange = vi.fn();
+    const { container } = render(
+      <FilterBar onFilterChange={onFilterChange} placeholder="Search..." />,
+    );
+    const mainInput = getMainInput(container);
+
+    act(() => {
+      fireEvent.change(mainInput, { target: { value: '여자:큰_가슴' } });
+    });
+    act(() => {
+      vi.runAllTimers();
+    });
+
+    const lastCall = onFilterChange.mock.calls[onFilterChange.mock.calls.length - 1][0];
+    expect(lastCall.tags).toEqual([{ type: 'female', name: 'big breasts' }]);
+    expect(lastCall.titleQuery).toBe('');
+
+    useTagI18nStore.setState({
+      nameToLocal: new Map(),
+      localToNames: new Map(),
+      searchIndex: [],
+      isLoaded: false,
+    });
+  });
+
+  it('does not treat unknown colon prefixes like re:zero as an invalid tagType filter', async () => {
+    const { container } = render(<FilterBar onFilterChange={vi.fn()} placeholder="Search..." />);
+    const mainInput = getMainInput(container);
+
+    act(() => {
+      fireEvent.change(mainInput, { target: { value: 're:zero' } });
+    });
+    await act(async () => {
+      vi.advanceTimersByTime(120);
+      await Promise.resolve();
+    });
+
+    expect(mockSearchLocalTags).toHaveBeenCalledWith('re:zero', undefined, 10);
   });
 });

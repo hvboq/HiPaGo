@@ -323,4 +323,21 @@ describe('MobileSearchPage — back navigation restores the previous query', () 
     expect(container.querySelector('[data-tag-key="tag:latest_favorite"]')).not.toBeNull();
     expect(container.querySelector('[data-tag-key="tag:stale_regular"]')).toBeNull();
   });
+
+  it('returns to the idle search screen instead of keeping stale results when clearing a committed query', () => {
+    mockUrlQuery = 'manga';
+    mockRecentSearches = ['manga'];
+
+    const { container } = render(<MobileSearchPage />);
+    expect(hasResults(container)).toBe(true);
+
+    const clearButton = screen.getByRole('button', { name: 'Clear' });
+    act(() => {
+      fireEvent.click(clearButton);
+    });
+
+    expect(getInput(container).value).toBe('');
+    expect(hasResults(container)).toBe(false);
+    expect(container.textContent).toContain('manga');
+  });
 });

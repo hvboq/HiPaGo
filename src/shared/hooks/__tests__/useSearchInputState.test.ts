@@ -125,6 +125,42 @@ describe('useSearchInputState', () => {
     expect(result.current.value).toBe('female:loli ');
   });
 
+  it('currentToken is null after a trailing space and insertSuggestion appends instead of overwriting the previous tag', () => {
+    const { result } = renderHook(() => useSearchInputState());
+    act(() => {
+      result.current.updateValue('female:lo');
+    });
+    act(() => {
+      result.current.insertSuggestion('loli', 'female');
+    });
+    expect(result.current.value).toBe('female:loli ');
+    expect(result.current.currentToken).toBeNull();
+
+    act(() => {
+      result.current.insertSuggestion('big breasts', 'female');
+    });
+    expect(result.current.value).toBe('female:loli female:big_breasts ');
+  });
+
+  it('insertSuggestion preserves a leading negative exclusion prefix (-) for English and Korean tokens', () => {
+    const { result } = renderHook(() => useSearchInputState());
+    act(() => {
+      result.current.updateValue('female:loli -male:ya');
+    });
+    act(() => {
+      result.current.insertSuggestion('yaoi', 'male');
+    });
+    expect(result.current.value).toBe('female:loli -male:yaoi ');
+
+    act(() => {
+      result.current.updateValue('-여자:로');
+    });
+    act(() => {
+      result.current.insertSuggestion('loli', 'female', '로리');
+    });
+    expect(result.current.value).toBe('-여자:로리 ');
+  });
+
   // syncFromQuery
   it('syncFromQuery sets value directly from query string', () => {
     const { result } = renderHook(() => useSearchInputState());
