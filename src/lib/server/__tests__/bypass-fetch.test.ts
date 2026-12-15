@@ -2,9 +2,31 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import type { StreamResponse } from '@hipago/bypass-napi';
 
-// Mock the napi module
-vi.mock('@hipago/bypass-napi', () => ({
+// Vitest 4.1 caches `mod.meta.mockedModule` for a mocked specifier across
+// `vi.resetModules()`, so mixing `vi.mock` + `vi.doMock` in one file keeps
+// serving the first mock. Drive the ESM / CJS-default / missing-export
+// shapes from a hoisted state object; import-failure tests live in
+// `bypass-fetch-unavailable.test.ts` where `vi.mock` throws in isolation.
+const mockState = vi.hoisted(() => ({
+  mode: 'esm' as 'esm' | 'cjs' | 'missing-export',
   bypassFetch: vi.fn(),
+  defaultAccessCount: 0,
+}));
+
+vi.mock('@hipago/bypass-napi', () => ({
+  get bypassFetch() {
+    return mockState.mode === 'esm' ? mockState.bypassFetch : undefined;
+  },
+  get default() {
+    if (mockState.mode === 'cjs') {
+      mockState.defaultAccessCount++;
+      return { bypassFetch: mockState.bypassFetch };
+    }
+    if (mockState.mode === 'missing-export') {
+      return {};
+    }
+    return undefined;
+  },
 }));
 
 function mockStreamResponse(
@@ -29,6 +51,9 @@ describe('bypassFetch', () => {
   let bypassFetch: typeof import('../bypass-fetch').bypassFetch;
 
   beforeEach(async () => {
+    mockState.mode = 'esm';
+    mockState.bypassFetch = vi.fn();
+    mockState.defaultAccessCount = 0;
     vi.resetModules();
     vi.stubGlobal('fetch', vi.fn());
   });
@@ -143,105 +168,37 @@ describe('bypassFetch', () => {
     });
   });
 
-  describe('when napi addon is unavailable', () => {
-    beforeEach(async () => {
-      vi.resetModules();
-      // Make the napi import fail
-      vi.doMock('@hipago/bypass-napi', () => {
-        throw new Error('Cannot find module');
-      });
-      const mod = await import('../bypass-fetch');
-      bypassFetch = mod.bypassFetch;
-    });
-
-    it('falls back to plain fetch', async () => {
-      vi.mocked(fetch).mockResolvedValue(
-        new Response('OK', { status: 200 }),
-      );
-
-      const resp = await bypassFetch('https://hitomi.la/');
-      expect(fetch).toHaveBeenCalled();
-      expect(resp.status).toBe(200);
-    });
-
-    it('passes headers and signal to plain fetch', async () => {
-      const controller = new AbortController();
-      vi.mocked(fetch).mockResolvedValue(new Response('OK'));
-
-      await bypassFetch('https://hitomi.la/', {
-        headers: { Referer: 'https://hitomi.la/' },
-        signal: controller.signal,
-      });
-
-      expect(fetch).toHaveBeenCalledWith('https://hitomi.la/', {
-        headers: { Referer: 'https://hitomi.la/' },
-        signal: controller.signal,
-      });
-    });
-
-    it('logs warning when falling back', async () => {
-      const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
-      vi.mocked(fetch).mockResolvedValue(new Response('OK'));
-
-      await bypassFetch('https://hitomi.la/');
-      expect(warnSpy).toHaveBeenCalledWith(
-        expect.stringContaining('napi addon unavailable'),
-      );
-    });
-  });
-
   describe('napi module caching', () => {
     it('imports napi only once across multiple calls', async () => {
-      vi.resetModules();
-      let importCount = 0;
-      vi.doMock('@hipago/bypass-napi', () => {
-        importCount++;
-        return {
-          bypassFetch: vi.fn().mockResolvedValue(mockStreamResponse([])),
-        };
-      });
+      mockState.mode = 'cjs';
+      mockState.defaultAccessCount = 0;
+      mockState.bypassFetch = vi.fn().mockResolvedValue(mockStreamResponse([]));
       const mod = await import('../bypass-fetch');
 
       await mod.bypassFetch('https://hitomi.la/');
       await mod.bypassFetch('https://hitomi.la/');
       await mod.bypassFetch('https://hitomi.la/');
 
-      // Module should only be imported once (cached after first import)
-      expect(importCount).toBe(1);
+      // Module should only be imported/unwrapped once (cached after first import)
+      expect(mockState.defaultAccessCount).toBe(1);
+      expect(mockState.bypassFetch).toHaveBeenCalledTimes(3);
     });
   });
 
   // -------------------------------------------------------------------------
-  // AC-002 — addon-availability surface. A failed napi import must be
+  // AC-002 — addon-availability surface. A missing export must be
   // exposed as readable state, not just a console.warn.
+  // (Import-failure cases live in bypass-fetch-unavailable.test.ts.)
   // -------------------------------------------------------------------------
   describe('addon-availability surface', () => {
-    it('reports the addon unavailable after an import failure', async () => {
-      vi.resetModules();
-      vi.doMock('@hipago/bypass-napi', () => {
-        throw new Error('Cannot find module');
-      });
+    it('reports the addon available after a successful CJS-default import', async () => {
+      mockState.mode = 'cjs';
+      mockState.bypassFetch = vi.fn().mockResolvedValue(mockStreamResponse([]));
       const mod = await import('../bypass-fetch');
-      vi.mocked(fetch).mockResolvedValue(new Response('OK', { status: 200 }));
 
       // Not probed yet — must not pre-emptively report unavailable.
       expect(mod.isBypassAddonUnavailable()).toBe(false);
       expect(mod.getBypassAddonError()).toBeNull();
-
-      await mod.bypassFetch('https://hitomi.la/');
-
-      // The failure is surfaced as readable state with a non-empty message.
-      expect(mod.isBypassAddonUnavailable()).toBe(true);
-      expect(mod.getBypassAddonError()).toBeTruthy();
-    });
-
-    it('reports the addon available after a successful CJS-default import', async () => {
-      vi.resetModules();
-      // Mimic the CommonJS-via-dynamic-import shape: exports land on `.default`.
-      vi.doMock('@hipago/bypass-napi', () => ({
-        default: { bypassFetch: vi.fn().mockResolvedValue(mockStreamResponse([])) },
-      }));
-      const mod = await import('../bypass-fetch');
 
       const resp = await mod.bypassFetch('https://hitomi.la/');
       expect(resp.status).toBe(200);
@@ -250,8 +207,7 @@ describe('bypassFetch', () => {
     });
 
     it('treats an addon missing the bypassFetch export as unavailable', async () => {
-      vi.resetModules();
-      vi.doMock('@hipago/bypass-napi', () => ({ default: {} }));
+      mockState.mode = 'missing-export';
       const mod = await import('../bypass-fetch');
       vi.mocked(fetch).mockResolvedValue(new Response('OK', { status: 200 }));
 
