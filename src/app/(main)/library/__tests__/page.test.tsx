@@ -927,7 +927,7 @@ describe('LibraryPage', () => {
     await waitFor(() => expect(screen.queryByTestId('spinner')).toBeNull());
 
     fireEvent.click(screen.getByRole('button', { name: 'library.more' }));
-    fireEvent.click(screen.getByRole('menuitem', { name: 'library.exportZip' }));
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'library.exportZip' }));
 
     const alert = await screen.findByRole('alert');
     expect(alert.textContent).toContain('library.exportFailed');
@@ -1172,7 +1172,7 @@ describe('LibraryPage', () => {
     await waitFor(() => expect(screen.queryByTestId('spinner')).toBeNull());
 
     fireEvent.click(screen.getByRole('button', { name: 'library.more' }));
-    fireEvent.click(screen.getByRole('menuitem', { name: 'library.exportZip' }));
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'library.exportZip' }));
 
     await waitFor(() =>
       expect(screen.getByRole('status').textContent).toContain('library.exportStarted'),
@@ -1200,7 +1200,7 @@ describe('LibraryPage', () => {
     });
     await waitFor(() => expect(screen.queryByTestId('spinner')).toBeNull());
     fireEvent.click(screen.getByRole('button', { name: 'library.more' }));
-    fireEvent.click(screen.getByRole('menuitem', { name: 'library.exportZip' }));
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'library.exportZip' }));
     expect((await screen.findByRole('status')).textContent).toContain('(4/20)');
 
     firstRender.unmount();
@@ -1238,7 +1238,7 @@ describe('LibraryPage', () => {
     await waitFor(() => expect(screen.queryByTestId('spinner')).toBeNull());
 
     fireEvent.click(screen.getAllByRole('button', { name: 'library.more' })[0]);
-    fireEvent.click(screen.getByRole('menuitem', { name: 'library.exportZip' }));
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'library.exportZip' }));
     await waitFor(() => expect(mockExportGalleryZip).toHaveBeenCalledTimes(1));
 
     await waitFor(() =>

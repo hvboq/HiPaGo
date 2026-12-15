@@ -503,7 +503,10 @@ export function DownloadsView({ embedded = false }: { embedded?: boolean }) {
   const handleQueryChange = useCallback((v: string) => {
     setRawQuery(v);
     if (debounceRef.current) clearTimeout(debounceRef.current);
-    debounceRef.current = setTimeout(() => setDebouncedQuery(v), DEBOUNCE_MS);
+    debounceRef.current = setTimeout(() => {
+      setDebouncedQuery(v);
+      setRenderLimit(INITIAL_RENDER_COUNT);
+    }, DEBOUNCE_MS);
   }, []);
 
   useEffect(
@@ -624,10 +627,6 @@ export function DownloadsView({ embedded = false }: { embedded?: boolean }) {
     enabled: completeVisibleItems.length > 0,
     staleTime: 0,
   });
-
-  useEffect(() => {
-    setRenderLimit(INITIAL_RENDER_COUNT);
-  }, [debouncedQuery]);
 
   useEffect(() => {
     if (!hasMoreRenderedItems) return;

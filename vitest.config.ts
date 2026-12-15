@@ -20,6 +20,11 @@ export default defineConfig({
     // (~25x faster). happy-dom would also work but is uninstallable on this FS.
     pool: 'vmForks',
     poolOptions: { vmForks: { maxForks: 4, minForks: 1 } },
+    // @swc/helpers >=0.5.24 (pulled in by Next.js 16.5) exports `"module-sync"`
+    // pointing to ESM `.js` files, which Vitest 4.0's vmForks CJS executor
+    // cannot evaluate inside `vm.Script`. Keep `require(esm)` on for jsdom and
+    // redirect only CJS `@swc/helpers` lookups to its CJS exports.
+    execArgv: ['--require', path.resolve(__dirname, './src/test/swc-helpers-cjs-preload.cjs')],
     setupFiles: ['./src/test/setup.ts'],
     include: ['src/**/*.{test,spec}.{ts,tsx}', 'scripts/**/*.{test,spec}.ts'],
     coverage: {
