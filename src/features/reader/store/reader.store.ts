@@ -23,6 +23,11 @@ interface ReaderStoreState {
   reset: () => void;
 }
 
+function clampPageIndex(page: number, totalPages: number): number {
+  if (!Number.isFinite(page) || totalPages <= 0) return 0;
+  return Math.min(Math.max(Math.trunc(page), 0), totalPages - 1);
+}
+
 export const useReaderStore = create<ReaderStoreState>((set) => ({
   galleryId: null,
   images: [],
@@ -44,14 +49,26 @@ export const useReaderStore = create<ReaderStoreState>((set) => ({
       error: null,
       progressReadyGalleryId: null,
     }),
-  setCurrentPage: (page) => set({ currentPage: page }),
+  setCurrentPage: (page) =>
+    set((s) => ({ currentPage: clampPageIndex(page, s.totalPages) })),
   setMode: (mode) => set({ mode }),
   setScrollPosition: (position) => set({ scrollPosition: position }),
   setLoading: (loading) => set({ isLoading: loading }),
   setError: (error) => set({ error }),
   nextPage: (step = 1) =>
-    set((s) => ({ currentPage: Math.min(s.currentPage + step, s.totalPages - 1) })),
-  prevPage: (step = 1) => set((s) => ({ currentPage: Math.max(s.currentPage - step, 0) })),
+    set((s) => ({
+      currentPage: clampPageIndex(
+        s.currentPage + (Number.isFinite(step) ? Math.max(0, Math.trunc(step)) : 1),
+        s.totalPages,
+      ),
+    })),
+  prevPage: (step = 1) =>
+    set((s) => ({
+      currentPage: clampPageIndex(
+        s.currentPage - (Number.isFinite(step) ? Math.max(0, Math.trunc(step)) : 1),
+        s.totalPages,
+      ),
+    })),
   markProgressReady: (galleryId) =>
     set((state) =>
       state.galleryId === galleryId && state.progressReadyGalleryId !== galleryId

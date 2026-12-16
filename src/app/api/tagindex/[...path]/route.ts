@@ -30,9 +30,14 @@ export async function GET(
     const responseHeaders = new Headers();
     const contentType = response.headers.get('Content-Type');
     if (contentType) responseHeaders.set('Content-Type', contentType);
+    const contentRange = response.headers.get('Content-Range');
+    if (contentRange) responseHeaders.set('Content-Range', contentRange);
     responseHeaders.set('Content-Length', String(body.byteLength));
     responseHeaders.set('Access-Control-Allow-Origin', '*');
-    responseHeaders.set('Cache-Control', 'public, max-age=300');
+    responseHeaders.set(
+      'Cache-Control',
+      response.ok || response.status === 206 ? 'public, max-age=300' : 'no-store',
+    );
     applyProxySecurityHeaders(responseHeaders);
 
     return new NextResponse(body, {

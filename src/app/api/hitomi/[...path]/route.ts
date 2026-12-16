@@ -51,7 +51,10 @@ export async function GET(
 
     responseHeaders.set('Content-Length', String(body.byteLength));
     responseHeaders.set('Access-Control-Allow-Origin', '*');
-    responseHeaders.set('Cache-Control', 'public, max-age=3600');
+    responseHeaders.set(
+      'Cache-Control',
+      response.ok || response.status === 206 ? 'public, max-age=3600' : 'no-store',
+    );
     applyProxySecurityHeaders(responseHeaders);
 
     return new NextResponse(body, {

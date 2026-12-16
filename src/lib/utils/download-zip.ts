@@ -504,7 +504,7 @@ export async function hasCompleteDownloadedGallery(
     const ext = exts[i];
     const exists = store.imageExists
       ? await store.imageExists(galleryId, i, ext, options)
-      : (await store.getImage(galleryId, i, ext, options)) !== null;
+      : ((await store.getImage(galleryId, i, ext, options))?.byteLength ?? 0) > 0;
     if (!exists) return false;
   }
 
@@ -608,7 +608,7 @@ export async function downloadGalleryToLibrary(
   const pageExts: string[] = [];
   let totalBytes = 0;
   let rowCreated = false;
-  let resumeManifestNeedsExtension = false;
+  let manifestDirty = false;
   if (
     opts?.nativeRunId ||
     (existingRow?.status === 'downloading' && existingRow.pageCount >= total)
@@ -647,7 +647,8 @@ export async function downloadGalleryToLibrary(
   // store.imageExists (stat, size>0) and fall back to reading the bytes.
   const pageIsPresent = async (index: number, ext: string): Promise<boolean> => {
     if (store.imageExists) return store.imageExists(galleryId, index, ext, lookup);
-    return (await store.getImage(galleryId, index, ext, lookup)) !== null;
+    const bytes = await store.getImage(galleryId, index, ext, lookup);
+    return !!bytes && bytes.byteLength > 0;
   };
 
   try {
@@ -664,20 +665,6 @@ export async function downloadGalleryToLibrary(
           // disk-seeded totalBytes (rowCreated is true whenever a manifest
           // existed, which is the only way knownExt is set). Skip the network.
           pageExts.push(knownExt);
-          // A fully-present resume already has a complete manifest, so avoid
-          // rewriting it for every skipped page. Once a missing gap was
-          // refetched, though, the manifest was truncated to that index; extend
-          // it over subsequent verified skipped pages so an interruption does
-          // not drop their exts.
-          if (resumeManifestNeedsExtension) {
-            await store.putImage(
-              galleryId,
-              MANIFEST_INDEX,
-              encodeManifest(pageExts),
-              MANIFEST_EXT,
-              lookup,
-            );
-          }
           onProgress?.({ current: i + 1, total });
           continue;
         }
@@ -731,19 +718,27 @@ export async function downloadGalleryToLibrary(
       // Writing the growing manifest after every page is expensive on Web OPFS /
       // IndexedDB and Android public storage. Checkpoints keep resume bounded:
       // an interruption can lose only the unmanifested tail, which is safely
-      // re-fetched on the next resume.
+      // re-fetched on the next resume. When healing an earlier gap during resume,
+      // retain the known tail from manifestExts so a checkpoint never truncates
+      // the stored manifest below already-present pages.
       const pageCount = i + 1;
       const wroteManifest = shouldWriteDownloadCheckpoint(pageCount, total);
       if (wroteManifest) {
+        const checkpointExts =
+          opts?.resume && pageExts.length < manifestExts.length
+            ? [...pageExts, ...manifestExts.slice(pageExts.length, total)]
+            : pageExts;
         await store.putImage(
           galleryId,
           MANIFEST_INDEX,
-          encodeManifest(pageExts),
+          encodeManifest(checkpointExts),
           MANIFEST_EXT,
           lookup,
         );
+        manifestDirty = checkpointExts.length !== total;
+      } else {
+        manifestDirty = true;
       }
-      if (opts?.resume) resumeManifestNeedsExtension = !wroteManifest;
 
       // ── DB row management ────────────────────────────────────────────────────
       if (!rowCreated) {
@@ -784,6 +779,19 @@ export async function downloadGalleryToLibrary(
       }
 
       onProgress?.({ current: i + 1, total });
+    }
+
+    // Ensure the complete manifest is flushed before marking the gallery complete
+    // (e.g., when resume healed a non-checkpoint gap or trimmed stale extra entries).
+    if (manifestDirty || (opts?.resume && manifestExts.length !== pageExts.length)) {
+      throwIfAborted(signal);
+      await store.putImage(
+        galleryId,
+        MANIFEST_INDEX,
+        encodeManifest(pageExts),
+        MANIFEST_EXT,
+        lookup,
+      );
     }
 
     // ── Success: mark complete with final stats ───────────────────────────────

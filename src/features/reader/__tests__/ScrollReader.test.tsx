@@ -429,6 +429,27 @@ describe('ScrollReader position contracts', () => {
     expect(onVisiblePageChange).toHaveBeenLastCalledWith(1);
   });
 
+  it('reports the last page when scrolled to the bottom even when the preceding short page is also fully visible', () => {
+    // 4 landscape pages (800x400 each = 1600px total) in a 900px-tall viewport.
+    // At maxScrollTop=700, both page 2 (800..1200) and page 3 (1200..1600) are
+    // 100% visible, yet scrolling to the bottom must reach the last page (3).
+    viewport = { width: 800, height: 900 };
+    const images = Array.from({ length: 4 }, (_, index) => ({
+      ...makeImage(index),
+      width: 800,
+      height: 400,
+    }));
+    const { container, onVisiblePageChange } = mountImages(images, 0);
+    onVisiblePageChange.mockClear();
+
+    act(() => {
+      container.scrollTop = 700;
+      container.dispatchEvent(new Event('scroll'));
+    });
+
+    expect(onVisiblePageChange).toHaveBeenLastCalledWith(3);
+  });
+
   it('cancels a queued scroll callback when the reader unmounts', () => {
     const result = mount(20, 0);
     result.onScrollPositionChange.mockClear();

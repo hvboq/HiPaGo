@@ -51,6 +51,30 @@ function createTimeoutSignal(ms: number): { signal: AbortSignal; cleanup: () => 
   };
 }
 
+function raceWithAbort<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
+  if (!signal) return promise;
+  if (signal.aborted) {
+    promise.catch(() => {});
+    return Promise.reject(new DOMException('Aborted', 'AbortError'));
+  }
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => {
+      reject(new DOMException('Aborted', 'AbortError'));
+    };
+    signal.addEventListener('abort', onAbort, { once: true });
+    promise.then(
+      (value) => {
+        signal.removeEventListener('abort', onAbort);
+        resolve(value);
+      },
+      (error) => {
+        signal.removeEventListener('abort', onAbort);
+        reject(error);
+      },
+    );
+  });
+}
+
 class ApiClient {
   private queue: { priority: number; fn: () => void }[] = [];
   private activeRequests = 0;
@@ -62,9 +86,15 @@ class ApiClient {
       return;
     }
     return new Promise<void>((resolve, reject) => {
+      const onAbort = () => {
+        const i = this.queue.indexOf(entry);
+        if (i !== -1) this.queue.splice(i, 1);
+        reject(new DOMException('Aborted', 'AbortError'));
+      };
       const entry = {
         priority,
         fn: () => {
+          signal?.removeEventListener('abort', onAbort);
           this.activeRequests++;
           resolve();
         },
@@ -77,11 +107,7 @@ class ApiClient {
         this.queue.splice(insertAt, 0, entry);
       }
       if (signal) {
-        signal.addEventListener('abort', () => {
-          const i = this.queue.indexOf(entry);
-          if (i !== -1) this.queue.splice(i, 1);
-          reject(new DOMException('Aborted', 'AbortError'));
-        }, { once: true });
+        signal.addEventListener('abort', onAbort, { once: true });
       }
     });
   }
@@ -104,14 +130,19 @@ class ApiClient {
       }
 
       let response: Response;
+      const signal = options.signal as AbortSignal | undefined;
 
       if (isTauri()) {
         // Tauri: use Rust bypass-core via tauri::command
         const { invoke } = await import('@tauri-apps/api/core');
-        const resp = (await invoke('bypass_fetch', {
-          url,
-          headers,
-        })) as { status: number; headers: Record<string, string>; body: string };
+        if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
+        const resp = (await raceWithAbort(
+          invoke('bypass_fetch', {
+            url,
+            headers,
+          }),
+          signal,
+        )) as { status: number; headers: Record<string, string>; body: string };
         const bodyBytes = Uint8Array.from(atob(resp.body), c => c.charCodeAt(0));
         response = new Response(bodyBytes, {
           status: resp.status,
@@ -122,7 +153,8 @@ class ApiClient {
         // Content-Range for nozomi pagination. Android still uses its WebView
         // interceptor for <img> / resource loads.
         const { Bypass } = await import('@/lib/plugins/bypass');
-        const resp = await Bypass.fetch({ url, headers });
+        if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
+        const resp = await raceWithAbort(Bypass.fetch({ url, headers }), signal);
         const bodyBytes = new Uint8Array(resp.body);
         response = new Response(bodyBytes, {
           status: resp.status,
@@ -191,7 +223,12 @@ class ApiClient {
     const data = await response.arrayBuffer();
 
     const requestedRange = parseByteRange(range);
-    if (!contentRange && requestedRange && data.byteLength > requestedRange.length) {
+    if (
+      !contentRange &&
+      requestedRange &&
+      (data.byteLength > requestedRange.length ||
+        (response.status === 200 && requestedRange.start > 0))
+    ) {
       const slicedEnd = Math.min(requestedRange.end + 1, data.byteLength);
       return {
         data: data.slice(requestedRange.start, slicedEnd),

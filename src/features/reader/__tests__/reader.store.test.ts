@@ -107,9 +107,7 @@ describe('useReaderStore', () => {
     it('does not go below 0 when totalPages is 0', () => {
       useReaderStore.setState({ currentPage: 0, totalPages: 0 });
       useReaderStore.getState().nextPage();
-      // Math.min(1, -1) = -1, which is technically the store behavior;
-      // but with totalPages=0 the gallery is empty, test the actual clamp formula
-      expect(useReaderStore.getState().currentPage).toBe(-1);
+      expect(useReaderStore.getState().currentPage).toBe(0);
     });
   });
 
@@ -152,6 +150,18 @@ describe('useReaderStore', () => {
       useReaderStore.setState({ totalPages: 10 });
       useReaderStore.getState().setCurrentPage(7);
       expect(useReaderStore.getState().currentPage).toBe(7);
+    });
+
+    it('clamps negative, out-of-range, and non-finite page indices', () => {
+      useReaderStore.setState({ currentPage: 2, totalPages: 5 });
+      useReaderStore.getState().setCurrentPage(-3);
+      expect(useReaderStore.getState().currentPage).toBe(0);
+
+      useReaderStore.getState().setCurrentPage(99);
+      expect(useReaderStore.getState().currentPage).toBe(4);
+
+      useReaderStore.getState().setCurrentPage(Number.NaN);
+      expect(useReaderStore.getState().currentPage).toBe(0);
     });
   });
 

@@ -313,8 +313,15 @@ export function ScrollReader({
   const visiblePageAt = useCallback(
     (scrollTop: number, viewportHeight: number, width: number) => {
       if (!pageRatios.length || width <= 0) return -1;
+      const clampedViewportHeight = Math.max(1, viewportHeight);
       const top = Math.max(0, scrollTop);
-      const bottom = top + Math.max(1, viewportHeight);
+      const bottom = top + clampedViewportHeight;
+      const totalHeight = pageOffsets[pageRatios.length] * width;
+      // When scrolled all the way to the bottom of a scrollable gallery, reach
+      // the last page even if a shorter preceding page is also 100% visible.
+      if (totalHeight > clampedViewportHeight && bottom >= totalHeight - 1) {
+        return pageRatios.length - 1;
+      }
       let index = pageAtOffset(pageOffsets, top / width);
       let bestPage = index;
       let bestRatio = -1;

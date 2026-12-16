@@ -4,9 +4,12 @@ import { NextRequest } from 'next/server';
 import { resolveTnSubdomain } from '../subdomain';
 import type { GgConfig } from '@/lib/utils/types';
 
-const mockBypassFetch = vi.fn();
+const { mockBypassFetch } = vi.hoisted(() => ({
+  mockBypassFetch: vi.fn(),
+}));
+
 vi.mock('@/lib/server/bypass-fetch', () => ({
-  bypassFetch: (...args: unknown[]) => mockBypassFetch(...args),
+  bypassFetch: mockBypassFetch,
 }));
 
 import { GET } from '../route';
@@ -104,5 +107,77 @@ describe('/api/img/[...path] security headers', () => {
       expect(res.headers.get('X-Content-Type-Options')).toBe('nosniff');
       expect(res.headers.get('Content-Security-Policy')).toBe("default-src 'none'; sandbox");
     }
+  });
+});
+
+describe('/api/img/[...path] GET', () => {
+  beforeEach(() => {
+    mockBypassFetch.mockReset();
+  });
+
+  it('does not poison the gg.js config cache when gg.js returns a non-OK error response', async () => {
+    const hash = 'a'.repeat(64);
+    const req1 = new NextRequest(`http://localhost:3000/api/img/tn/avifsmalltn/a/aa/${hash}.avif`);
+    const req2 = new NextRequest(`http://localhost:3000/api/img/tn/avifsmalltn/a/aa/${hash}.avif`);
+
+    // 1st request: gg.js transiently returns 502; image fetch proceeds with fallback.
+    mockBypassFetch
+      .mockResolvedValueOnce(new Response('<html>502 Bad Gateway</html>', { status: 502 }))
+      .mockResolvedValueOnce(
+        new Response(new Uint8Array([1, 2, 3]), {
+          status: 200,
+          headers: { 'Content-Type': 'image/avif' },
+        }),
+      )
+      // 2nd request: must re-fetch gg.js (not reuse a poisoned 502 result) and route to atn (mDefault=0).
+      .mockResolvedValueOnce(
+        new Response(`var b = '1700/'; var o = 0; switch (g) { case 1: o = 1; break; }`, {
+          status: 200,
+        }),
+      )
+      .mockResolvedValueOnce(
+        new Response(new Uint8Array([4, 5, 6]), {
+          status: 200,
+          headers: { 'Content-Type': 'image/avif' },
+        }),
+      );
+
+    await GET(req1, {
+      params: Promise.resolve({ path: ['tn', 'avifsmalltn', 'a', 'aa', `${hash}.avif`] }),
+    });
+    const res2 = await GET(req2, {
+      params: Promise.resolve({ path: ['tn', 'avifsmalltn', 'a', 'aa', `${hash}.avif`] }),
+    });
+
+    expect(res2.status).toBe(200);
+    // Second request must have re-fetched gg.js and routed to atn (mDefault = 0), not poisoned btn (mDefault = 1).
+    expect(mockBypassFetch).toHaveBeenCalledTimes(4);
+    expect(mockBypassFetch.mock.calls[3][0]).toBe(
+      `https://atn.gold-usergeneratedcontent.net/avifsmalltn/a/aa/${hash}.avif`,
+    );
+  });
+
+  it('preserves 206 Partial Content status and Content-Range header on range requests', async () => {
+    mockBypassFetch.mockResolvedValueOnce(
+      new Response(new Uint8Array([10, 20, 30, 40]), {
+        status: 206,
+        headers: {
+          'Content-Type': 'image/webp',
+          'Content-Length': '4',
+          'Content-Range': 'bytes 0-3/100',
+          'Accept-Ranges': 'bytes',
+        },
+      }),
+    );
+
+    const req = new NextRequest('http://localhost:3000/api/img/w1/1700/1/abcd.webp', {
+      headers: { Range: 'bytes=0-3' },
+    });
+    const res = await GET(req, {
+      params: Promise.resolve({ path: ['w1', '1700', '1', 'abcd.webp'] }),
+    });
+
+    expect(res.status).toBe(206);
+    expect(res.headers.get('Content-Range')).toBe('bytes 0-3/100');
   });
 });

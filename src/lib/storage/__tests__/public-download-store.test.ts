@@ -671,4 +671,20 @@ describe('AndroidPublicDownloadStore — Android-specific behaviour', () => {
     ).rejects.toThrow(/unsafe/i);
     expect(fakeLib.files.has(`${LIB}/1236/0001.webp`)).toBe(false);
   });
+
+  it('listGalleries deduplicates title-alias folders and ignores non-gallery filenames starting with digits', async () => {
+    await store.putImage(777, 0, makeBytes(120, 0xaa), 'webp', { folderName: '777 Old Title' });
+    await store.putImage(777, 0, makeBytes(120, 0xbb), 'webp', { folderName: '777 New Title' });
+    // Non-gallery file whose name starts with digits (e.g., backup artifact)
+    await fakeLib.writeFile({
+      path: `${LIB}/999backup.json`,
+      dataBase64: toBase64(makeBytes(10, 0x01)),
+    });
+
+    const ids = await store.listGalleries();
+    expect(ids).toEqual([777]);
+
+    const totalUsage = await store.usage();
+    expect(totalUsage).toBe(120);
+  });
 });

@@ -758,6 +758,9 @@ export async function deleteDownloadIfNativeRunMatches(
 
 /**
  * Update only the status of an existing download row.
+ * When transitioning to 'paused', ensures queuePosition is non-null so the
+ * paused row remains visible in listQueue() and resumable via resumeAll()
+ * (e.g. if a pause races a terminal completion write that cleared queuePosition).
  * A no-op if the galleryId does not exist.
  */
 export async function updateDownloadStatus(
@@ -765,7 +768,23 @@ export async function updateDownloadStatus(
   status: DownloadStatus,
 ): Promise<void> {
   const db = await ensureDb();
-  await db.execute('UPDATE download SET status = ? WHERE galleryId = ?', [status, galleryId]);
+  if (status === 'paused') {
+    await db.execute(
+      `UPDATE download
+          SET status = 'paused',
+              queuePosition = COALESCE(
+                queuePosition,
+                (SELECT COALESCE(MAX(d.queuePosition), 0) + 1
+                   FROM download AS d
+                  WHERE d.status IN ('queued', 'paused')
+                    AND d.queuePosition IS NOT NULL)
+              )
+        WHERE galleryId = ?`,
+      [galleryId],
+    );
+  } else {
+    await db.execute('UPDATE download SET status = ? WHERE galleryId = ?', [status, galleryId]);
+  }
   await persistDb();
   notifyDownloadCatalogChanged();
 }

@@ -4,6 +4,7 @@ import {
   upsertDownload,
   getDownload,
   listDownloads,
+  listLibraryDownloads,
   updateDownloadStatus,
   setDownloadError,
   deleteDownload,
@@ -23,6 +24,7 @@ import {
   clearNativeRunIfUnchanged,
   transitionNativeDownloadRun,
 } from '../download';
+import { listQueue } from '../download-queue';
 import type { DBDownload } from '../schema';
 
 // ---------------------------------------------------------------------------
@@ -1023,5 +1025,26 @@ describe('searchDownloads', () => {
     expect(results).toHaveLength(1);
     expect(results[0].folderName).toBe('search-folder');
     expect(results[0].migratedAt).toBe('2025-04-01T00:00:00Z');
+  });
+});
+
+describe('updateDownloadStatus pause queue visibility', () => {
+  it('assigns a queuePosition when pausing a row whose queuePosition was cleared (e.g. pause racing terminal complete upsert)', async () => {
+    await upsertDownload(
+      makeRow({
+        galleryId: 8001,
+        status: 'complete',
+        queuePosition: null,
+      }),
+    );
+
+    await updateDownloadStatus(8001, 'paused');
+
+    const row = await getDownload(8001);
+    expect(row?.status).toBe('paused');
+    expect(row?.queuePosition).not.toBeNull();
+    const queue = await listQueue();
+    expect(queue.map((q) => q.galleryId)).toContain(8001);
+    expect((await listLibraryDownloads()).map((q) => q.galleryId)).not.toContain(8001);
   });
 });

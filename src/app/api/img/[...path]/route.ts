@@ -37,9 +37,12 @@ async function getGgConfig() {
       },
       signal: AbortSignal.timeout(10000),
     });
+    if (!resp.ok) return null;
     const text = await resp.text();
+    const parsed = parseGgJs(text);
+    if (!parsed.pathCode && parsed.mCases.size === 0) return null;
 
-    ggConfig = parseGgJs(text);
+    ggConfig = parsed;
     ggConfigAt = Date.now();
     return ggConfig;
   } catch {
@@ -100,6 +103,12 @@ export async function GET(
     const contentLength = response.headers.get('Content-Length');
     if (contentLength) headers.set('Content-Length', contentLength);
 
+    const contentRange = response.headers.get('Content-Range');
+    if (contentRange) headers.set('Content-Range', contentRange);
+
+    const acceptRanges = response.headers.get('Accept-Ranges');
+    if (acceptRanges) headers.set('Accept-Ranges', acceptRanges);
+
     headers.set('Access-Control-Allow-Origin', '*');
     headers.set('Cache-Control', 'public, max-age=86400');
     applyProxySecurityHeaders(headers);
@@ -107,7 +116,7 @@ export async function GET(
     // Stream the upstream body directly to the client.
     // bypassFetch returns a Response with a true streaming ReadableStream body.
     return new Response(response.body, {
-      status: 200,
+      status: response.status,
       headers,
     });
   } catch {

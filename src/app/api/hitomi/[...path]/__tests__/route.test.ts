@@ -85,4 +85,15 @@ describe('/api/hitomi/[...path] GET', () => {
       expect(mockBypassFetch).not.toHaveBeenCalled();
     }
   });
+
+  it('sets Cache-Control: no-store on non-OK upstream responses instead of caching errors for 1 hour', async () => {
+    mockBypassFetch.mockResolvedValueOnce(new Response('rate limited', { status: 429 }));
+
+    const res = await GET(makeRequest('index-all.nozomi'), {
+      params: Promise.resolve({ path: ['index-all.nozomi'] }),
+    });
+
+    expect(res.status).toBe(429);
+    expect(res.headers.get('Cache-Control')).toBe('no-store');
+  });
 });

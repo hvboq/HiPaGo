@@ -328,14 +328,16 @@ export class AndroidPublicDownloadStore implements DownloadStore {
     const libDir = await resolveLibraryDir();
     try {
       const { files } = await PublicLibrary.readdir({ path: libDir });
-      const ids: number[] = [];
+      const ids = new Set<number>();
       for (const entry of files) {
         const name = entry.name;
         if (name === '.nomedia') continue;
-        const id = parseInt(name, 10);
-        if (!isNaN(id)) ids.push(id);
+        const match = /^(\d+)(?:\s+.*)?$/.exec(name);
+        if (!match) continue;
+        const id = Number(match[1]);
+        if (Number.isSafeInteger(id) && id > 0) ids.add(id);
       }
-      return ids;
+      return [...ids];
     } catch {
       return [];
     }

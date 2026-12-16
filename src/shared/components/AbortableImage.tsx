@@ -205,6 +205,7 @@ export function AbortableImage({ src, alt, className, loading = 'lazy', style, d
   // never treated as an abortable in-flight request on re-mount.
   const loadedRef = useRef(loadedSrcCache.has(src));
   const retryCountRef = useRef(0);
+  const retryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   // Once-per-src guard for stale cached-file recovery (handleError below).
   const staleRecoverRef = useRef(false);
   const fromCache = mustServeFromCache(src);
@@ -319,6 +320,10 @@ export function AbortableImage({ src, alt, className, loading = 'lazy', style, d
   useEffect(() => {
     loadedRef.current = loadedSrcCache.has(src);
     retryCountRef.current = 0;
+    if (retryTimerRef.current !== null) {
+      clearTimeout(retryTimerRef.current);
+      retryTimerRef.current = null;
+    }
   }, [effectiveSrc, loading, preload, src]);
 
   // Reset the stale-cached-file recovery guard only on a genuine src change (a new
@@ -402,7 +407,9 @@ export function AbortableImage({ src, alt, className, loading = 'lazy', style, d
     lastErrorTimeRef.current = now;
     retryCountRef.current += 1;
     const delay = Math.min(1000 * 2 ** (retryCountRef.current - 1), 10000);
-    setTimeout(() => {
+    if (retryTimerRef.current !== null) clearTimeout(retryTimerRef.current);
+    retryTimerRef.current = setTimeout(() => {
+      retryTimerRef.current = null;
       const img = imgRef.current;
       if (img && mountedRef.current && !loadedRef.current) {
         const cur = img.src;
@@ -461,6 +468,10 @@ export function AbortableImage({ src, alt, className, loading = 'lazy', style, d
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
+      if (retryTimerRef.current !== null) {
+        clearTimeout(retryTimerRef.current);
+        retryTimerRef.current = null;
+      }
     };
   }, []);
 
