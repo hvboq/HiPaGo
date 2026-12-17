@@ -15,7 +15,7 @@
     ]
   },
   "devDependencies": {
-    "@napi-rs/cli": "^3"
+    "@napi-rs/cli": "^3.12.0"
   },
   "scripts": {
     "build": "napi build --release --platform",
