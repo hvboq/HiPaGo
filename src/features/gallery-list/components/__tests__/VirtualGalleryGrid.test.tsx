@@ -348,8 +348,9 @@ describe('VirtualGalleryGrid — initial column count', () => {
       />,
     );
     // First render already uses the mobile column count — no post-mount cols flip.
-    expect(container.innerHTML).toContain('repeat(2, minmax(0, 1fr))');
-    expect(container.innerHTML).not.toContain('repeat(5, minmax(0, 1fr))');
+    // jsdom 31 serializes zero length in minmax(0, 1fr) as minmax(0px, 1fr) per CSSOM.
+    expect(container.innerHTML).toContain('repeat(2, minmax(0px, 1fr))');
+    expect(container.innerHTML).not.toContain('repeat(5, minmax(0px, 1fr))');
     // The cols-settle path used to call scrollToIndex(row 0) right after mount,
     // overwriting the browser's natively restored scroll position.
     expect(mockScrollToIndex).not.toHaveBeenCalled();
