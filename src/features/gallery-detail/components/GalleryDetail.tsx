@@ -75,7 +75,13 @@ export function GalleryDetail({ id }: { id: number }) {
   useEffect(() => {
     try {
       const stored = sessionStorage.getItem(LAST_LIST_URL_KEY);
-      if (stored && !stored.startsWith('/gallery') && !stored.startsWith('/reader')) {
+      if (
+        stored &&
+        stored.startsWith('/') &&
+        !stored.startsWith('//') &&
+        !stored.startsWith('/gallery') &&
+        !stored.startsWith('/reader')
+      ) {
         backTargetRef.current = stored;
         cameFromListRef.current = true;
       }

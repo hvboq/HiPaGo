@@ -6,7 +6,11 @@ import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
 
+import android.app.DownloadManager;
+
+import java.io.ByteArrayInputStream;
 import java.io.File;
+import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 
@@ -85,6 +89,34 @@ public class UpdaterPluginTest {
         );
         assertFalse(UpdaterPlugin.removeStaleApk(nonEmptyDirectory));
         assertTrue(nonEmptyDirectory.exists());
+    }
+
+    @Test
+    public void readBoundedUtf8AcceptsWithinLimitAndRejectsOversizedMetadata() throws Exception {
+        byte[] small = "{\"tag_name\":\"v1.0.0\"}".getBytes(StandardCharsets.UTF_8);
+        assertEquals(
+                "{\"tag_name\":\"v1.0.0\"}",
+                UpdaterPlugin.readBoundedUtf8(new ByteArrayInputStream(small), 64)
+        );
+
+        byte[] oversized = new byte[65];
+        try {
+            UpdaterPlugin.readBoundedUtf8(new ByteArrayInputStream(oversized), 64);
+            fail("Expected oversized metadata rejection");
+        } catch (IOException expected) {
+            // expected
+        }
+    }
+
+    @Test
+    public void terminalDownloadStatusDistinguishesInProgressFromDone() {
+        assertFalse(UpdaterPlugin.isTerminalDownloadStatus(DownloadManager.STATUS_PENDING));
+        assertFalse(UpdaterPlugin.isTerminalDownloadStatus(DownloadManager.STATUS_RUNNING));
+        assertFalse(UpdaterPlugin.isTerminalDownloadStatus(DownloadManager.STATUS_PAUSED));
+
+        assertTrue(UpdaterPlugin.isTerminalDownloadStatus(DownloadManager.STATUS_SUCCESSFUL));
+        assertTrue(UpdaterPlugin.isTerminalDownloadStatus(DownloadManager.STATUS_FAILED));
+        assertTrue(UpdaterPlugin.isTerminalDownloadStatus(-1));
     }
 
     private static JSONObject asset(String name, String url) throws Exception {

@@ -42,7 +42,53 @@ describe('bypassFetch (unavailable napi addon)', () => {
       expect(fetch).toHaveBeenCalledWith('https://hitomi.la/', {
         headers: { Referer: 'https://hitomi.la/' },
         signal: controller.signal,
+        redirect: 'manual',
       });
+    });
+
+    it('rejects non-allowlisted, non-HTTPS, userinfo, fragment, or loopback URLs', async () => {
+      const { bypassFetch } = await import('../bypass-fetch');
+      for (const bad of [
+        'http://hitomi.la/',
+        'https://127.0.0.1/',
+        'https://169.254.169.254/latest/meta-data/',
+        'https://user@hitomi.la/',
+        'https://hitomi.la:8443/',
+        'https://hitomi.la/#frag',
+        'https://.gold-usergeneratedcontent.net/',
+      ]) {
+        await expect(bypassFetch(bad)).rejects.toThrow();
+      }
+      expect(fetch).not.toHaveBeenCalled();
+    });
+
+    it('follows same-HTTPS-origin redirects and blocks cross-origin or downgrade redirects on fallback', async () => {
+      const { bypassFetch } = await import('../bypass-fetch');
+      vi.mocked(fetch)
+        .mockResolvedValueOnce(
+          new Response(null, {
+            status: 302,
+            headers: { location: 'https://hitomi.la/next.html' },
+          }),
+        )
+        .mockResolvedValueOnce(new Response('OK', { status: 200 }));
+
+      const okResp = await bypassFetch('https://hitomi.la/start.html');
+      expect(okResp.status).toBe(200);
+      expect(await okResp.text()).toBe('OK');
+
+      for (const target of [
+        'http://hitomi.la/downgrade.html',
+        'https://127.0.0.1/ssrf',
+        'https://evil.example/leak',
+      ]) {
+        vi.mocked(fetch).mockResolvedValueOnce(
+          new Response(null, { status: 302, headers: { location: target } }),
+        );
+        const stopped = await bypassFetch('https://hitomi.la/redirect.html');
+        expect(stopped.status).toBe(302);
+      }
+      expect(fetch).toHaveBeenCalledTimes(5);
     });
 
     it('logs warning when falling back', async () => {
