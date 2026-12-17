@@ -166,8 +166,8 @@ try {
     throw 'The project-local Tauri CLI was not found. Run pnpm install --frozen-lockfile.'
   }
   $tauriCliVersionText = (& $tauriCommand --version).Trim()
-  if ($LASTEXITCODE -ne 0 -or $tauriCliVersionText -ne 'tauri-cli 2.11.4') {
-    throw "Tauri CLI 2.11.4 is required for the signed-NSIS plugin fix, got $tauriCliVersionText."
+  if ($LASTEXITCODE -ne 0 -or $tauriCliVersionText -ne 'tauri-cli 2.13.1') {
+    throw "Tauri CLI 2.13.1 is required (includes the signed-NSIS plugin fix from 2.11.4+ and CVE-2026-42184 fix), got $tauriCliVersionText."
   }
   $tauriConfig = Get-Content -LiteralPath 'src-tauri\tauri.conf.json' -Raw | ConvertFrom-Json
   $tauriVersion = $tauriConfig.version
