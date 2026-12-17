@@ -8,6 +8,7 @@ import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
+import android.content.pm.Signature;
 import android.database.Cursor;
 import android.net.Uri;
 import android.os.Build;
@@ -26,11 +27,17 @@ import com.getcapacitor.annotation.CapacitorPlugin;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
-import java.io.BufferedReader;
+import java.io.ByteArrayOutputStream;
 import java.io.File;
-import java.io.InputStreamReader;
+import java.io.IOException;
+import java.io.InputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.util.LinkedHashSet;
+import java.util.Locale;
+import java.util.Set;
 
 /**
  * Capacitor plugin for in-app APK update.
@@ -58,6 +65,8 @@ import java.net.URL;
 public class UpdaterPlugin extends Plugin {
     private static final String RELEASE_OWNER = "VTSB";
     private static final String RELEASE_REPO = "HiPaGo";
+    private static final int MAX_RELEASE_METADATA_BYTES = 512 * 1024;
+    private static final int MAX_API_REDIRECTS = 3;
 
     @PluginMethod
     public void check(PluginCall call) {
@@ -73,24 +82,49 @@ public class UpdaterPlugin extends Plugin {
         }
         new Thread(() -> {
             try {
-                URL url = new URL(
-                        "https://api.github.com/repos/"
-                                + RELEASE_OWNER + "/" + RELEASE_REPO + "/releases/latest"
-                );
-                HttpURLConnection conn = (HttpURLConnection) url.openConnection();
-                conn.setRequestProperty("Accept", "application/vnd.github+json");
-                // A user-initiated "Check for updates" must always hit the network
-                // fresh — never serve a cached "no newer version" body that only
-                // clears on app restart. Disable any HTTP response cache (a default
-                // one is absent today but may be installed later / by some OEMs) and
-                // ask intermediaries to revalidate.
-                conn.setUseCaches(false);
-                conn.setRequestProperty("Cache-Control", "no-cache");
-                conn.setConnectTimeout(10000);
-                conn.setReadTimeout(15000);
+                String currentUrl = "https://api.github.com/repos/"
+                        + RELEASE_OWNER + "/" + RELEASE_REPO + "/releases/latest";
+                int code = -1;
+                String responseBody = null;
+                for (int redirects = 0; redirects <= MAX_API_REDIRECTS; redirects++) {
+                    NativeRequestPolicy.requireAllowedGitHubApiUrl(currentUrl);
+                    URL url = new URL(currentUrl);
+                    HttpURLConnection conn = (HttpURLConnection) url.openConnection();
+                    try {
+                        conn.setInstanceFollowRedirects(false);
+                        conn.setRequestProperty("Accept", "application/vnd.github+json");
+                        // A user-initiated "Check for updates" must always hit the network
+                        // fresh — never serve a cached "no newer version" body that only
+                        // clears on app restart. Disable any HTTP response cache (a default
+                        // one is absent today but may be installed later / by some OEMs) and
+                        // ask intermediaries to revalidate.
+                        conn.setUseCaches(false);
+                        conn.setRequestProperty("Cache-Control", "no-cache");
+                        conn.setConnectTimeout(10000);
+                        conn.setReadTimeout(15000);
 
-                int code = conn.getResponseCode();
-                if (code != 200) {
+                        code = conn.getResponseCode();
+                        if (code == 301 || code == 302 || code == 303 || code == 307 || code == 308) {
+                            String location = conn.getHeaderField("Location");
+                            if (location == null || location.isEmpty()) {
+                                throw new IOException("GitHub release redirect missing Location header");
+                            }
+                            currentUrl = new URL(url, location).toString();
+                            NativeRequestPolicy.requireAllowedGitHubApiUrl(currentUrl);
+                            continue;
+                        }
+                        if (code == 200) {
+                            try (InputStream in = conn.getInputStream()) {
+                                responseBody = readBoundedUtf8(in, MAX_RELEASE_METADATA_BYTES);
+                            }
+                        }
+                        break;
+                    } finally {
+                        conn.disconnect();
+                    }
+                }
+
+                if (code != 200 || responseBody == null) {
                     JSObject ret = new JSObject();
                     ret.put("available", false);
                     ret.put("error", "GitHub release check failed with HTTP " + code);
@@ -98,15 +132,7 @@ public class UpdaterPlugin extends Plugin {
                     return;
                 }
 
-                StringBuilder body = new StringBuilder();
-                try (BufferedReader r = new BufferedReader(new InputStreamReader(conn.getInputStream()))) {
-                    String line;
-                    while ((line = r.readLine()) != null) {
-                        body.append(line).append('\n');
-                    }
-                }
-
-                JSONObject json = new JSONObject(body.toString());
+                JSONObject json = new JSONObject(responseBody);
                 String tag = json.optString("tag_name", "");
                 String remoteVer = tag.startsWith("v") ? tag.substring(1) : tag;
                 String currentVer = getCurrentVersion();
@@ -208,24 +234,31 @@ public class UpdaterPlugin extends Plugin {
                     if (completedId != downloadId) {
                         return;
                     }
+                    int status = queryDownloadStatus(dm, downloadId);
+                    if (!isTerminalDownloadStatus(status)) {
+                        return;
+                    }
                     try {
                         ctx.unregisterReceiver(this);
                     } catch (IllegalArgumentException ignored) {
                         // Already unregistered; safe to ignore.
                     }
 
-                    if (!isSuccessfulDownload(dm, downloadId)) {
+                    if (status != DownloadManager.STATUS_SUCCESSFUL) {
+                        removeStaleApk(apkFile);
                         call.reject("download failed");
                         return;
                     }
 
                     if (!apkFile.exists() || apkFile.length() <= 0) {
+                        removeStaleApk(apkFile);
                         call.reject("downloaded APK missing or empty");
                         return;
                     }
                     try {
                         validateDownloadedApk(ctx, apkFile, expectedVersion);
                     } catch (Exception invalidApk) {
+                        removeStaleApk(apkFile);
                         call.reject(
                                 "downloaded APK validation failed: " + invalidApk.getMessage(),
                                 invalidApk
@@ -334,17 +367,38 @@ public class UpdaterPlugin extends Plugin {
         }
     }
 
-    private static boolean isSuccessfulDownload(DownloadManager dm, long downloadId) {
+    static String readBoundedUtf8(InputStream in, int maxBytes) throws IOException {
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        byte[] buffer = new byte[8192];
+        int total = 0;
+        int read;
+        while ((read = in.read(buffer)) != -1) {
+            if (read > maxBytes - total) {
+                throw new IOException("GitHub release metadata exceeded maximum size");
+            }
+            out.write(buffer, 0, read);
+            total += read;
+        }
+        return new String(out.toByteArray(), StandardCharsets.UTF_8);
+    }
+
+    static boolean isTerminalDownloadStatus(int status) {
+        return status == DownloadManager.STATUS_SUCCESSFUL
+                || status == DownloadManager.STATUS_FAILED
+                || status < 0;
+    }
+
+    private static int queryDownloadStatus(DownloadManager dm, long downloadId) {
         DownloadManager.Query query = new DownloadManager.Query().setFilterById(downloadId);
         try (Cursor cursor = dm.query(query)) {
             if (cursor == null || !cursor.moveToFirst()) {
-                return false;
+                return -1;
             }
             int statusIndex = cursor.getColumnIndex(DownloadManager.COLUMN_STATUS);
             if (statusIndex < 0) {
-                return false;
+                return -1;
             }
-            return cursor.getInt(statusIndex) == DownloadManager.STATUS_SUCCESSFUL;
+            return cursor.getInt(statusIndex);
         }
     }
 
@@ -380,17 +434,21 @@ public class UpdaterPlugin extends Plugin {
                 && (!apkFile.exists() || (apkFile.delete() && !apkFile.exists()));
     }
 
+    @SuppressWarnings("deprecation")
     private static void validateDownloadedApk(
             Context ctx,
             File apkFile,
             String expectedVersion
     ) throws Exception {
         PackageManager packageManager = ctx.getPackageManager();
-        PackageInfo archive = packageManager.getPackageArchiveInfo(apkFile.getAbsolutePath(), 0);
+        int flags = Build.VERSION.SDK_INT >= Build.VERSION_CODES.P
+                ? PackageManager.GET_SIGNING_CERTIFICATES
+                : PackageManager.GET_SIGNATURES;
+        PackageInfo archive = packageManager.getPackageArchiveInfo(apkFile.getAbsolutePath(), flags);
         if (archive == null) {
             throw new Exception("package archive could not be parsed");
         }
-        PackageInfo installed = packageManager.getPackageInfo(ctx.getPackageName(), 0);
+        PackageInfo installed = packageManager.getPackageInfo(ctx.getPackageName(), flags);
         NativeRequestPolicy.requireValidUpdateArchive(
                 ctx.getPackageName(),
                 packageVersionCode(installed),
@@ -399,6 +457,37 @@ public class UpdaterPlugin extends Plugin {
                 packageVersionCode(archive),
                 expectedVersion
         );
+        NativeRequestPolicy.requireMatchingSigningCertificates(
+                extractSigningCertDigests(installed),
+                extractSigningCertDigests(archive)
+        );
+    }
+
+    @SuppressWarnings("deprecation")
+    private static Set<String> extractSigningCertDigests(PackageInfo info) throws Exception {
+        Signature[] signatures;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && info.signingInfo != null) {
+            signatures = info.signingInfo.getApkContentsSigners();
+        } else {
+            signatures = info.signatures;
+        }
+        Set<String> digests = new LinkedHashSet<>();
+        if (signatures == null) {
+            return digests;
+        }
+        MessageDigest sha256 = MessageDigest.getInstance("SHA-256");
+        for (Signature sig : signatures) {
+            if (sig == null) {
+                continue;
+            }
+            byte[] hash = sha256.digest(sig.toByteArray());
+            StringBuilder hex = new StringBuilder(hash.length * 2);
+            for (byte b : hash) {
+                hex.append(String.format(Locale.ROOT, "%02x", b & 0xff));
+            }
+            digests.add(hex.toString());
+        }
+        return digests;
     }
 
     private static long packageVersionCode(PackageInfo info) {

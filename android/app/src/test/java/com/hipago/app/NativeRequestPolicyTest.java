@@ -7,8 +7,12 @@ import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
 
 import java.io.File;
+import java.util.Arrays;
+import java.util.Collections;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.Map;
+import java.util.Set;
 
 import org.junit.Rule;
 import org.junit.Test;
@@ -37,6 +41,9 @@ public class NativeRequestPolicyTest {
                 "http://hitomi.la/",
                 "https://tn.hitomi.la/image.webp",
                 "https://gold-usergeneratedcontent.net/",
+                "https://.gold-usergeneratedcontent.net/",
+                "https://a..gold-usergeneratedcontent.net/",
+                "https://.a.gold-usergeneratedcontent.net/",
                 "https://evilgold-usergeneratedcontent.net/",
                 "https://gold-usergeneratedcontent.net.evil.example/",
                 "https://user@hitomi.la/",
@@ -78,6 +85,8 @@ public class NativeRequestPolicyTest {
         assertInvalidHeaders(singleHeader("Origin", "https://evil.example"));
         assertInvalidHeaders(singleHeader("Referer", "https://hitomi.la/path"));
         assertInvalidHeaders(singleHeader("User-Agent", "ok\r\nX-Evil: 1"));
+        assertInvalidHeaders(singleHeader("User-Agent", "ok\0nul"));
+        assertInvalidHeaders(singleHeader("Accept", "ok\u0007bell"));
         assertInvalidHeaders(singleHeader("Accept", repeat('a', 4097)));
 
         Map<String, String> duplicate = new LinkedHashMap<>();
@@ -161,6 +170,47 @@ public class NativeRequestPolicyTest {
         assertInvalidArchive("com.hipago.app", "1.2.4", 101);
         assertInvalidArchive("com.hipago.app", "1.2.3", 100);
         assertInvalidArchive("com.hipago.app", "1.2.3", 99);
+    }
+
+    @Test
+    public void allowsOnlyHttpsApiGithubComUrlsForReleaseChecks() {
+        NativeRequestPolicy.requireAllowedGitHubApiUrl(
+                "https://api.github.com/repos/VTSB/HiPaGo/releases/latest"
+        );
+        for (String bad : new String[] {
+                "http://api.github.com/repos/VTSB/HiPaGo/releases/latest",
+                "https://evil.example/repos/VTSB/HiPaGo/releases/latest",
+                "https://api.github.com:8443/repos/VTSB/HiPaGo/releases/latest",
+                "https://user@api.github.com/repos/VTSB/HiPaGo/releases/latest"
+        }) {
+            try {
+                NativeRequestPolicy.requireAllowedGitHubApiUrl(bad);
+                fail("Expected GitHub API URL rejection: " + bad);
+            } catch (IllegalArgumentException expected) {
+                // expected
+            }
+        }
+    }
+
+    @Test
+    public void requiresMatchingSigningCertificatesForUpdateArchives() {
+        Set<String> certA = new LinkedHashSet<>(Arrays.asList("deadbeef"));
+        Set<String> certB = new LinkedHashSet<>(Arrays.asList("cafebabe"));
+
+        NativeRequestPolicy.requireMatchingSigningCertificates(certA, new LinkedHashSet<>(certA));
+
+        assertInvalidCertificates(Collections.emptySet(), certA);
+        assertInvalidCertificates(certA, Collections.emptySet());
+        assertInvalidCertificates(certA, certB);
+    }
+
+    private static void assertInvalidCertificates(Set<String> installed, Set<String> archive) {
+        try {
+            NativeRequestPolicy.requireMatchingSigningCertificates(installed, archive);
+            fail("Expected signing certificate rejection");
+        } catch (SecurityException expected) {
+            // expected
+        }
     }
 
     private static Map<String, String> singleHeader(String name, String value) {

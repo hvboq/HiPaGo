@@ -59,12 +59,31 @@ final class NativeRequestPolicy {
     static void requireAllowedBypassUrl(String rawUrl) {
         URI uri = parseHierarchicalHttpsUri(rawUrl, "Bypass URL");
         String host = normalizedHost(uri, "Bypass URL");
-        boolean allowed = host.equals("hitomi.la")
-                || host.equals("tagindex.hitomi.la")
-                || (host.endsWith(".gold-usergeneratedcontent.net")
-                    && !host.equals("gold-usergeneratedcontent.net"));
-        if (!allowed) {
+        if (!isAllowedBypassHost(host)) {
             throw new IllegalArgumentException("Bypass URL host is not allowed: " + host);
+        }
+    }
+
+    private static boolean isAllowedBypassHost(String host) {
+        if (host.equals("hitomi.la") || host.equals("tagindex.hitomi.la")) {
+            return true;
+        }
+        String suffix = ".gold-usergeneratedcontent.net";
+        if (!host.endsWith(suffix)) {
+            return false;
+        }
+        String sub = host.substring(0, host.length() - suffix.length());
+        return !sub.isEmpty()
+                && !sub.startsWith(".")
+                && !sub.endsWith(".")
+                && !sub.contains("..");
+    }
+
+    static void requireAllowedGitHubApiUrl(String rawUrl) {
+        URI uri = parseHierarchicalHttpsUri(rawUrl, "GitHub API URL");
+        String host = normalizedHost(uri, "GitHub API URL");
+        if (!host.equals("api.github.com")) {
+            throw new IllegalArgumentException("GitHub API URL host is not allowed: " + host);
         }
     }
 
@@ -102,8 +121,8 @@ final class NativeRequestPolicy {
             }
             if (name.length() > MAX_HEADER_NAME_LENGTH
                     || value.length() > MAX_HEADER_VALUE_LENGTH
-                    || containsLineBreak(name)
-                    || containsLineBreak(value)) {
+                    || containsControlChar(name)
+                    || containsControlChar(value)) {
                 throw new IllegalArgumentException(
                         "Bypass request header is invalid: " + name
                 );
@@ -202,6 +221,23 @@ final class NativeRequestPolicy {
         }
     }
 
+    static void requireMatchingSigningCertificates(
+            Set<String> installedDigests,
+            Set<String> archiveDigests
+    ) {
+        if (installedDigests == null || installedDigests.isEmpty()) {
+            throw new SecurityException("installed app signing certificates could not be read");
+        }
+        if (archiveDigests == null || archiveDigests.isEmpty()) {
+            throw new SecurityException("downloaded APK has no signing certificates");
+        }
+        if (!installedDigests.equals(archiveDigests)) {
+            throw new SecurityException(
+                    "downloaded APK signing certificate does not match installed app"
+            );
+        }
+    }
+
     private static URI parseHierarchicalHttpsUri(String rawUrl, String label) {
         if (rawUrl == null || rawUrl.isEmpty()) {
             throw new IllegalArgumentException(label + " is required.");
@@ -237,8 +273,14 @@ final class NativeRequestPolicy {
         return host.toLowerCase(Locale.ROOT);
     }
 
-    private static boolean containsLineBreak(String value) {
-        return value.indexOf('\r') >= 0 || value.indexOf('\n') >= 0;
+    private static boolean containsControlChar(String value) {
+        for (int i = 0; i < value.length(); i++) {
+            char c = value.charAt(i);
+            if ((c < 0x20 && c != '\t') || c == 0x7f) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private static boolean isValidByteRange(String value) {

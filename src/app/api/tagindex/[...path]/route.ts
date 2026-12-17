@@ -1,6 +1,9 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { bypassFetch } from '@/lib/server/bypass-fetch';
-import { buildProxyUpstreamHeaders } from '@/lib/server/proxy-headers';
+import {
+  applyProxySecurityHeaders,
+  buildProxyUpstreamHeaders,
+} from '@/lib/server/proxy-headers';
 
 const TAG_INDEX_BASE = 'https://tagindex.hitomi.la';
 
@@ -30,6 +33,7 @@ export async function GET(
     responseHeaders.set('Content-Length', String(body.byteLength));
     responseHeaders.set('Access-Control-Allow-Origin', '*');
     responseHeaders.set('Cache-Control', 'public, max-age=300');
+    applyProxySecurityHeaders(responseHeaders);
 
     return new NextResponse(body, {
       status: response.status,

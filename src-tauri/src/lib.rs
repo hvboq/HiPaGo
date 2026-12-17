@@ -1,6 +1,6 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::Write;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::sync::{
     atomic::{AtomicU64, Ordering},
     Mutex,
@@ -9,6 +9,8 @@ use tauri::Manager;
 use tauri_plugin_fs::FsExt;
 use tokio::sync::OnceCell;
 use url::Url;
+
+const MAX_PENDING_ZIP_EXPORTS: usize = 8;
 
 static CLIENT: OnceCell<bypass_core::BypassClient> = OnceCell::const_new();
 
@@ -54,14 +56,27 @@ fn validate_bypass_url(raw_url: &str) -> Result<(), String> {
         .host_str()
         .ok_or_else(|| "Bypass URL must contain a host.".to_string())?
         .to_ascii_lowercase();
-    let allowed = host == "hitomi.la"
-        || host == "tagindex.hitomi.la"
-        || (host.ends_with(".gold-usergeneratedcontent.net")
-            && host != "gold-usergeneratedcontent.net");
+    let allowed = is_allowed_bypass_host(&host);
     if !allowed {
         return Err(format!("Bypass URL host is not allowed: {host}"));
     }
     Ok(())
+}
+
+fn is_allowed_bypass_host(host: &str) -> bool {
+    if host == "hitomi.la" || host == "tagindex.hitomi.la" {
+        return true;
+    }
+    let Some(sub) = host.strip_suffix(".gold-usergeneratedcontent.net") else {
+        return false;
+    };
+    !sub.is_empty() && !sub.starts_with('.') && !sub.ends_with('.') && !sub.contains("..")
+}
+
+fn has_disallowed_control_char(value: &str) -> bool {
+    value
+        .bytes()
+        .any(|byte| (byte < 0x20 && byte != b'\t') || byte == 0x7f)
 }
 
 fn validate_headers(headers: &Option<HashMap<String, String>>) -> Result<(), String> {
@@ -72,17 +87,19 @@ fn validate_headers(headers: &Option<HashMap<String, String>>) -> Result<(), Str
         return Err("Too many bypass request headers.".into());
     }
 
+    let mut seen = HashSet::with_capacity(headers.len());
     for (name, value) in headers {
         let lower_name = name.to_ascii_lowercase();
         if !ALLOWED_HEADERS.contains(&lower_name.as_str()) {
             return Err(format!("Bypass request header is not allowed: {name}"));
         }
+        if !seen.insert(lower_name.clone()) {
+            return Err(format!("Duplicate bypass request header: {name}"));
+        }
         if name.len() > 64
             || value.len() > 4096
-            || name.contains('\r')
-            || name.contains('\n')
-            || value.contains('\r')
-            || value.contains('\n')
+            || has_disallowed_control_char(name)
+            || has_disallowed_control_char(value)
         {
             return Err(format!("Bypass request header is invalid: {name}"));
         }
@@ -138,6 +155,24 @@ fn image_cache_path(app: &tauri::AppHandle, cache_key: &str) -> Result<PathBuf, 
         .map_err(|e| format!("Failed to resolve the app cache directory: {e}"))?
         .join("image-cache");
     Ok(root.join(cache_key))
+}
+
+fn validate_zip_destination(destination: &Path) -> Result<(), String> {
+    if !destination.is_absolute() {
+        return Err("ZIP export destination must be an absolute path.".into());
+    }
+    if destination
+        .components()
+        .any(|component| matches!(component, Component::ParentDir))
+    {
+        return Err("ZIP export destination must not contain parent directory traversal.".into());
+    }
+    if let Ok(meta) = std::fs::symlink_metadata(destination) {
+        if meta.file_type().is_symlink() {
+            return Err("ZIP export destination must not be a symlink.".into());
+        }
+    }
+    Ok(())
 }
 
 fn commit_staged_zip(staged: tempfile::NamedTempFile, destination: &Path) -> Result<(), String> {
@@ -225,6 +260,17 @@ async fn begin_zip_export(app: tauri::AppHandle, destination: String) -> Result<
         if !app.fs_scope().is_allowed(&destination) {
             return Err("ZIP export destination is outside the approved file scope.".into());
         }
+        validate_zip_destination(&destination)?;
+        let state = app.state::<ZipExportState>();
+        {
+            let pending = state
+                .pending
+                .lock()
+                .map_err(|_| "ZIP export state lock is poisoned.".to_string())?;
+            if pending.len() >= MAX_PENDING_ZIP_EXPORTS {
+                return Err("Too many active ZIP exports.".into());
+            }
+        }
         let parent = destination
             .parent()
             .filter(|path| !path.as_os_str().is_empty())
@@ -234,19 +280,21 @@ async fn begin_zip_export(app: tauri::AppHandle, destination: String) -> Result<
             .suffix(".tmp")
             .tempfile_in(parent)
             .map_err(|e| format!("Failed to create ZIP export temporary file: {e}"))?;
-        let state = app.state::<ZipExportState>();
-        let export_id = state.next_id.fetch_add(1, Ordering::Relaxed) + 1;
-        state
+        let mut pending = state
             .pending
             .lock()
-            .map_err(|_| "ZIP export state lock is poisoned.".to_string())?
-            .insert(
-                export_id,
-                PendingZipExport {
-                    staged,
-                    destination,
-                },
-            );
+            .map_err(|_| "ZIP export state lock is poisoned.".to_string())?;
+        if pending.len() >= MAX_PENDING_ZIP_EXPORTS {
+            return Err("Too many active ZIP exports.".into());
+        }
+        let export_id = state.next_id.fetch_add(1, Ordering::Relaxed) + 1;
+        pending.insert(
+            export_id,
+            PendingZipExport {
+                staged,
+                destination,
+            },
+        );
         Ok(export_id)
     })
     .await
@@ -310,7 +358,7 @@ async fn abort_zip_export(app: tauri::AppHandle, export_id: u64) -> Result<(), S
 mod tests {
     use super::{
         commit_staged_zip, is_valid_byte_range, validate_bypass_url, validate_cache_key,
-        validate_headers,
+        validate_headers, validate_zip_destination,
     };
     use std::collections::HashMap;
     use std::fs;
@@ -337,6 +385,9 @@ mod tests {
             "https://localhost/",
             "https://169.254.169.254/latest/meta-data/",
             "https://gold-usergeneratedcontent.net/",
+            "https://.gold-usergeneratedcontent.net/",
+            "https://a..gold-usergeneratedcontent.net/",
+            "https://.a.gold-usergeneratedcontent.net/",
             "https://evilgold-usergeneratedcontent.net/",
             "https://gold-usergeneratedcontent.net.evil.example/",
             "https://user@hitomi.la/",
@@ -365,12 +416,30 @@ mod tests {
             ("Range", "bytes=20-10"),
             ("Origin", "https://evil.example"),
             ("X-Test", "ok\r\nInjected: yes"),
+            ("User-Agent", "ok\0nul"),
+            ("Accept", "ok\x07bell"),
         ] {
             let headers = HashMap::from([(name.to_string(), value.to_string())]);
             assert!(validate_headers(&Some(headers)).is_err());
         }
+        let duplicate = HashMap::from([
+            ("Range".to_string(), "bytes=0-1".to_string()),
+            ("range".to_string(), "bytes=0-1".to_string()),
+        ]);
+        assert!(validate_headers(&Some(duplicate)).is_err());
         assert!(is_valid_byte_range("bytes=0-0"));
         assert!(!is_valid_byte_range("bytes=0-"));
+    }
+
+    #[test]
+    fn zip_destination_rejects_relative_and_parent_traversal_paths() {
+        let dir = tempfile::tempdir().unwrap();
+        let valid = dir.path().join("gallery.zip");
+        assert!(validate_zip_destination(&valid).is_ok());
+
+        assert!(validate_zip_destination(std::path::Path::new("relative/gallery.zip")).is_err());
+        let traversal = dir.path().join("..").join("gallery.zip");
+        assert!(validate_zip_destination(&traversal).is_err());
     }
 
     #[test]

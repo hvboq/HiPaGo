@@ -179,4 +179,48 @@ public class BypassWebViewClientTest {
         assertTrue(out.containsKey("User-Agent"));
         assertTrue(out.containsKey("Accept"));
     }
+
+    @Test
+    public void dropsAuthorizationAndMalformedHeaderNamesOrControlValues() {
+        Map<String, String> req = new HashMap<>();
+        req.put("Authorization", "Bearer secret");
+        req.put("proxy-authorization", "Basic abc");
+        req.put("Bad:Name", "val");
+        req.put("Bad Name", "val");
+        req.put("X-CRLF", "ok\r\nInjected: yes");
+        req.put("X-Nul", "a\0b");
+        req.put("X-Ctl", "a\u0007b");
+        req.put("X-Valid", "ok\tvalue");
+        Map<String, String> out = BypassWebViewClient.buildUpstreamHeaders(req);
+        assertFalse(out.containsKey("Authorization"));
+        assertFalse(out.containsKey("proxy-authorization"));
+        assertFalse(out.containsKey("Bad:Name"));
+        assertFalse(out.containsKey("Bad Name"));
+        assertFalse(out.containsKey("X-CRLF"));
+        assertFalse(out.containsKey("X-Nul"));
+        assertFalse(out.containsKey("X-Ctl"));
+        assertEquals("ok\tvalue", out.get("X-Valid"));
+    }
+
+    @Test
+    public void interceptsOnlyNonMainFrameHttpsApprovedBypassUrls() {
+        assertTrue(BypassWebViewClient.shouldInterceptBypassUrl(
+                "https://ltn.gold-usergeneratedcontent.net/gg.js", false));
+        assertTrue(BypassWebViewClient.shouldInterceptBypassUrl(
+                "https://tagindex.hitomi.la/global/t/e.json", false));
+        assertTrue(BypassWebViewClient.shouldInterceptBypassUrl(
+                "https://hitomi.la/galleries/1.html", false));
+
+        assertFalse(BypassWebViewClient.shouldInterceptBypassUrl(
+                "https://hitomi.la/galleries/1.html", true));
+        assertFalse(BypassWebViewClient.shouldInterceptBypassUrl(
+                "http://hitomi.la/galleries/1.html", false));
+        assertFalse(BypassWebViewClient.shouldInterceptBypassUrl(
+                "https://hitomi.la:8443/galleries/1.html", false));
+        assertFalse(BypassWebViewClient.shouldInterceptBypassUrl(
+                "https://user@hitomi.la/galleries/1.html", false));
+        assertFalse(BypassWebViewClient.shouldInterceptBypassUrl(
+                "https://evil.hitomi.la/galleries/1.html", false));
+        assertFalse(BypassWebViewClient.shouldInterceptBypassUrl(null, false));
+    }
 }

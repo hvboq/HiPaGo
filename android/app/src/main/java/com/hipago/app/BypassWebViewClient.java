@@ -1,5 +1,6 @@
 package com.hipago.app;
 
+import android.net.Uri;
 import android.webkit.WebResourceRequest;
 import android.webkit.WebResourceResponse;
 import android.webkit.WebView;
@@ -42,8 +43,8 @@ public class BypassWebViewClient extends BridgeWebViewClient {
         if (request == null) {
             return super.shouldInterceptRequest(view, request);
         }
-        String host = request.getUrl() != null ? request.getUrl().getHost() : null;
-        if (host == null || !isBypassHost(host)) {
+        Uri url = request.getUrl();
+        if (url == null || !shouldInterceptBypassUrl(url.toString(), request.isForMainFrame())) {
             return super.shouldInterceptRequest(view, request);
         }
 
@@ -73,6 +74,7 @@ public class BypassWebViewClient extends BridgeWebViewClient {
             }
 
             Map<String, String> responseHeaders = new HashMap<>();
+            responseHeaders.put("X-Content-Type-Options", "nosniff");
             // Cross-origin fetch() reads need CORS; <img> does not, but it is harmless.
             responseHeaders.put("Access-Control-Allow-Origin", "*");
             // Expose the range headers so cross-origin JS can read Content-Range:
@@ -131,9 +133,12 @@ public class BypassWebViewClient extends BridgeWebViewClient {
         if (requestHeaders != null) {
             for (Map.Entry<String, String> e : requestHeaders.entrySet()) {
                 String k = e.getKey();
-                if (k == null || e.getValue() == null) continue;
-                if (shouldDropRequestHeader(k)) continue;
-                putHeader(headers, canonicalHeaderName(k), e.getValue());
+                String v = e.getValue();
+                if (k == null || v == null) continue;
+                if (shouldDropRequestHeader(k) || !isValidHeaderName(k) || !isValidHeaderValue(v)) {
+                    continue;
+                }
+                putHeader(headers, canonicalHeaderName(k), v);
             }
         }
         putHeader(headers, "Referer", "https://hitomi.la/");
@@ -141,7 +146,12 @@ public class BypassWebViewClient extends BridgeWebViewClient {
         return headers;
     }
 
+    private static final int MAX_HEADER_NAME_LENGTH = 64;
+    private static final int MAX_HEADER_VALUE_LENGTH = 4096;
+
     private static final Set<String> DENIED_REQUEST_HEADERS = new HashSet<>(Arrays.asList(
+            "authorization",
+            "proxy-authorization",
             "referer",
             "origin",
             "accept-encoding",
@@ -167,6 +177,38 @@ public class BypassWebViewClient extends BridgeWebViewClient {
                 || lower.startsWith("x-middleware-")
                 || lower.startsWith("x-invoke-")
                 || lower.startsWith("x-nextjs-");
+    }
+
+    private static boolean isValidHeaderName(String name) {
+        if (name.isEmpty() || name.length() > MAX_HEADER_NAME_LENGTH) {
+            return false;
+        }
+        for (int i = 0; i < name.length(); i++) {
+            char c = name.charAt(i);
+            boolean alphaNum = (c >= 'a' && c <= 'z')
+                    || (c >= 'A' && c <= 'Z')
+                    || (c >= '0' && c <= '9');
+            boolean symbol = c == '!' || c == '#' || c == '$' || c == '%' || c == '&'
+                    || c == '\'' || c == '*' || c == '+' || c == '-' || c == '.'
+                    || c == '^' || c == '_' || c == '`' || c == '|' || c == '~';
+            if (!alphaNum && !symbol) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static boolean isValidHeaderValue(String value) {
+        if (value.length() > MAX_HEADER_VALUE_LENGTH) {
+            return false;
+        }
+        for (int i = 0; i < value.length(); i++) {
+            char c = value.charAt(i);
+            if ((c < 0x20 && c != '\t') || c == 0x7f) {
+                return false;
+            }
+        }
+        return true;
     }
 
     private static String canonicalHeaderName(String key) {
@@ -201,10 +243,11 @@ public class BypassWebViewClient extends BridgeWebViewClient {
         headers.put(key, value);
     }
 
-    private static boolean isBypassHost(String host) {
-        return host.endsWith(".gold-usergeneratedcontent.net")
-                || host.equals("hitomi.la")
-                || host.endsWith(".hitomi.la");
+    static boolean shouldInterceptBypassUrl(String rawUrl, boolean isForMainFrame) {
+        if (isForMainFrame || rawUrl == null) {
+            return false;
+        }
+        return NativeRequestPolicy.isAllowedBypassUrl(rawUrl);
     }
 
     /** Answer a CORS preflight for a bypass host without touching the network. */

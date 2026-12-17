@@ -87,6 +87,52 @@ interface BypassFetchInit {
   signal?: AbortSignal;
 }
 
+const MAX_FALLBACK_REDIRECTS = 5;
+
+function isAllowedBypassHost(host: string): boolean {
+  if (host === 'hitomi.la' || host === 'tagindex.hitomi.la') return true;
+  const suffix = '.gold-usergeneratedcontent.net';
+  if (!host.endsWith(suffix)) return false;
+  const sub = host.slice(0, -suffix.length);
+  return sub.length > 0 && !sub.startsWith('.') && !sub.endsWith('.') && !sub.includes('..');
+}
+
+function assertAllowedBypassUrl(rawUrl: string): URL {
+  let parsed: URL;
+  try {
+    parsed = new URL(rawUrl);
+  } catch {
+    throw new Error('Invalid bypass URL');
+  }
+  if (parsed.protocol !== 'https:') {
+    throw new Error('Bypass URL must use HTTPS');
+  }
+  if (parsed.username !== '' || parsed.password !== '') {
+    throw new Error('Bypass URL must not contain user information');
+  }
+  if (parsed.hash !== '') {
+    throw new Error('Bypass URL must not contain a fragment');
+  }
+  if (parsed.port !== '' && parsed.port !== '443') {
+    throw new Error('Bypass URL must use HTTPS port 443');
+  }
+  const host = parsed.hostname.toLowerCase();
+  if (!isAllowedBypassHost(host)) {
+    throw new Error(`Bypass URL host is not allowed: ${host}`);
+  }
+  return parsed;
+}
+
+function isSameHttpsOrigin(base: URL, next: URL): boolean {
+  return (
+    next.protocol === 'https:' &&
+    next.username === '' &&
+    next.password === '' &&
+    (next.port === '' || next.port === '443') &&
+    next.hostname.toLowerCase() === base.hostname.toLowerCase()
+  );
+}
+
 /**
  * Fetch a URL with ISP bypass (DoH + TLS fragmentation + Chrome fingerprint).
  * Uses streaming napi addon (no full-body buffering), falls back to plain fetch.
@@ -96,6 +142,7 @@ export async function bypassFetch(
   init?: BypassFetchInit,
 ): Promise<Response> {
   const urlStr = url.toString();
+  const parsedUrl = assertAllowedBypassUrl(urlStr);
   const headers = init?.headers;
 
   const native = await getNativeBypassFetch();
@@ -144,6 +191,37 @@ export async function bypassFetch(
     );
   }
 
-  // Fallback: plain fetch (no bypass)
-  return fetch(urlStr, { headers, signal: init?.signal });
+  // Fallback: plain fetch (no bypass), pinned to same-HTTPS-origin redirects
+  let currentUrl = parsedUrl;
+  for (let redirects = 0; redirects <= MAX_FALLBACK_REDIRECTS; redirects++) {
+    const response = await fetch(currentUrl.href, {
+      headers,
+      signal: init?.signal,
+      redirect: 'manual',
+    });
+    const isRedirect =
+      response.status === 301 ||
+      response.status === 302 ||
+      response.status === 303 ||
+      response.status === 307 ||
+      response.status === 308;
+    if (!isRedirect) return response;
+
+    const location = response.headers.get('location');
+    if (!location) return response;
+    let nextUrl: URL;
+    try {
+      nextUrl = new URL(location, currentUrl);
+    } catch {
+      return response;
+    }
+    if (!isSameHttpsOrigin(currentUrl, nextUrl)) {
+      return response;
+    }
+    if (redirects === MAX_FALLBACK_REDIRECTS) {
+      throw new Error('Too many redirects');
+    }
+    currentUrl = nextUrl;
+  }
+  throw new Error('Too many redirects');
 }
