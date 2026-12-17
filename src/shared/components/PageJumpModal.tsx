@@ -36,6 +36,17 @@ export function PageJumpModal({ currentPage, totalPages, onCommit, onClose }: Pa
       ? window.matchMedia('(prefers-reduced-motion: reduce)').matches
       : false;
 
+  // Animated close — flip state, wait for CSS transition, then notify parent
+  const requestClose = useCallback(() => {
+    if (closingRef.current) return;
+    closingRef.current = true;
+    setEntered(false);
+    const delay = prefersReducedMotion ? 0 : 280;
+    closeTimerRef.current = setTimeout(() => {
+      onClose();
+    }, delay);
+  }, [onClose, prefersReducedMotion]);
+
   // Slide in on first frame
   useEffect(() => {
     const id = requestAnimationFrame(() => setEntered(true));
@@ -66,17 +77,6 @@ export function PageJumpModal({ currentPage, totalPages, onCommit, onClose }: Pa
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
-
-  // Animated close — flip state, wait for CSS transition, then notify parent
-  const requestClose = useCallback(() => {
-    if (closingRef.current) return;
-    closingRef.current = true;
-    setEntered(false);
-    const delay = prefersReducedMotion ? 0 : 280;
-    closeTimerRef.current = setTimeout(() => {
-      onClose();
-    }, delay);
-  }, [onClose, prefersReducedMotion]);
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();

@@ -35,10 +35,20 @@ export function FilterBar({ onFilterChange, placeholder }: FilterBarProps) {
   const dbReady = useDbStatusStore((s) => s.dbReady);
   const favoriteTags = useSettingsStore((s) => s.favoriteTags);
   const localFavoriteRevision = dbReady ? favoriteTags.join('\u0000') : '';
+
+  const { value, updateValue, clear, currentToken, insertSuggestion, undo, redo } =
+    useSearchInputState();
+
+  const activeToken = currentToken || '';
+  const colonIdx = activeToken.indexOf(':');
+  const searchTerm = colonIdx > 0 ? activeToken.slice(colonIdx + 1) : activeToken;
+  const canSuggest = searchTerm.length >= 2 && (dbReady || !isHangul(searchTerm));
+
   const prioritizedSuggestions = useMemo(
-    () => prioritizeSuggestions(suggestions, favoriteTags),
-    [suggestions, favoriteTags],
+    () => (canSuggest ? prioritizeSuggestions(suggestions, favoriteTags) : []),
+    [canSuggest, suggestions, favoriteTags],
   );
+  const dropdownOpen = canSuggest && showDropdown && prioritizedSuggestions.length > 0;
   const [selectionState, setSelectionState] = useState(() => ({
     snapshot: prioritizedSuggestions,
     index: -1,
@@ -56,12 +66,6 @@ export function FilterBar({ onFilterChange, placeholder }: FilterBarProps) {
     },
     [prioritizedSuggestions],
   );
-
-  const { value, updateValue, clear, currentToken, insertSuggestion, undo, redo } =
-    useSearchInputState();
-
-  const activeToken = currentToken || '';
-  const colonIdx = activeToken.indexOf(':');
 
   const handleClickOutside = useCallback(() => {
     setShowDropdown(false);
@@ -82,20 +86,11 @@ export function FilterBar({ onFilterChange, placeholder }: FilterBarProps) {
     // A local favorite may previously have fallen beyond the result limit.
     // Remote suggestions only need the render-time stable partition above.
     void localFavoriteRevision;
-    const searchTerm = colonIdx > 0 ? activeToken.slice(colonIdx + 1) : activeToken;
     const reqId = ++reqIdRef.current;
 
-    if (searchTerm.length < 2) {
-      setSuggestions([]);
-      setShowDropdown(false);
-      return;
-    }
-
-    // DB not ready and the user is typing Hangul — the remote tagindex API is
-    // English-keyed and would 400. Skip it; show empty suggestions until sync.
-    if (!dbReady && isHangul(searchTerm)) {
-      setSuggestions([]);
-      setShowDropdown(false);
+    // Skip when the term is too short, or when DB is not ready and the user is
+    // typing Hangul (the remote tagindex API is English-keyed and would 400).
+    if (!canSuggest) {
       return;
     }
 
@@ -123,7 +118,7 @@ export function FilterBar({ onFilterChange, placeholder }: FilterBarProps) {
     );
 
     return () => clearTimeout(timer);
-  }, [activeToken, colonIdx, dbReady, localFavoriteRevision]);
+  }, [activeToken, canSuggest, colonIdx, dbReady, localFavoriteRevision, searchTerm]);
 
   // Notify parent when value changes
   useEffect(() => {
@@ -159,9 +154,24 @@ export function FilterBar({ onFilterChange, placeholder }: FilterBarProps) {
     (text: string) => {
       updateValue(text);
       setSelectedIndex(-1);
+      const tokens = text.split(/\s+/);
+      const token = tokens[tokens.length - 1] || '';
+      const idx = token.indexOf(':');
+      const term = idx > 0 ? token.slice(idx + 1) : token;
+      if (term.length < 2 || (!dbReady && isHangul(term))) {
+        setSuggestions([]);
+        setShowDropdown(false);
+      }
     },
-    [updateValue, setSelectedIndex],
+    [updateValue, setSelectedIndex, dbReady],
   );
+
+  const handleClear = useCallback(() => {
+    clear();
+    setSuggestions([]);
+    setShowDropdown(false);
+    setSelectedIndex(-1);
+  }, [clear, setSelectedIndex]);
 
   const handleKeyDown = useCallback(
     (e: React.KeyboardEvent<HTMLInputElement>) => {
@@ -184,7 +194,7 @@ export function FilterBar({ onFilterChange, placeholder }: FilterBarProps) {
       // Enter: accept suggestion
       if (e.key === 'Enter') {
         e.preventDefault();
-        if (showDropdown && selectedIndex >= 0 && prioritizedSuggestions[selectedIndex]) {
+        if (dropdownOpen && selectedIndex >= 0 && prioritizedSuggestions[selectedIndex]) {
           const s = prioritizedSuggestions[selectedIndex];
           handleSuggestionClick(s.tag, s.tagType, s.localName);
         }
@@ -200,7 +210,7 @@ export function FilterBar({ onFilterChange, placeholder }: FilterBarProps) {
       }
 
       // ArrowDown/Up: navigate suggestions (wrap-around)
-      if (showDropdown && prioritizedSuggestions.length > 0) {
+      if (dropdownOpen) {
         if (e.key === 'ArrowDown') {
           e.preventDefault();
           setSelectedIndex((prev) => (prev < prioritizedSuggestions.length - 1 ? prev + 1 : 0));
@@ -215,7 +225,7 @@ export function FilterBar({ onFilterChange, placeholder }: FilterBarProps) {
     },
     [
       handleSuggestionClick,
-      showDropdown,
+      dropdownOpen,
       selectedIndex,
       prioritizedSuggestions,
       undo,
@@ -234,11 +244,11 @@ export function FilterBar({ onFilterChange, placeholder }: FilterBarProps) {
           if (prioritizedSuggestions.length > 0) setShowDropdown(true);
         }}
         onBlur={handleInputBlur}
-        onClear={clear}
+        onClear={handleClear}
         placeholder={placeholder}
         inputRef={inputRef}
       />
-      {showDropdown && prioritizedSuggestions.length > 0 && (
+      {dropdownOpen && (
         <div ref={dropdownRef}>
           <SuggestionDropdown
             suggestions={prioritizedSuggestions}
