@@ -15,11 +15,11 @@ export default defineConfig({
     // not once per file, without the mock-registry collisions that plain
     // isolate:false causes (many files mock @/lib/store/settings, useT, platform
     // with different shapes; a shared registry makes which file fails depend on
-    // worker scheduling). maxForks:4 bounds 9p I/O contention so no worker hits
+    // worker scheduling). maxWorkers:4 bounds 9p I/O contention so no worker hits
     // vitest's hardcoded 60s START_TIMEOUT. Result: ~75s, fully green, deterministic
     // (~25x faster). happy-dom would also work but is uninstallable on this FS.
     pool: 'vmForks',
-    poolOptions: { vmForks: { maxForks: 4, minForks: 1 } },
+    maxWorkers: 4,
     // @swc/helpers >=0.5.24 (pulled in by Next.js 16.5) exports `"module-sync"`
     // pointing to ESM `.js` files, which Vitest 4.0's vmForks CJS executor
     // cannot evaluate inside `vm.Script`. Keep `require(esm)` on for jsdom and

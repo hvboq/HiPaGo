@@ -67,10 +67,10 @@
     "@capacitor/android": "^6.2.4",
     "@capacitor/cli": "^6.2.4",
     "@capacitor/ios": "^6.2.4",
-    "@esbuild/darwin-arm64": "^0.27.3",
-    "@esbuild/darwin-x64": "^0.27.3",
-    "@esbuild/linux-x64": "^0.27.3",
-    "@esbuild/win32-x64": "^0.27.3",
+    "@esbuild/darwin-arm64": "^0.28.2",
+    "@esbuild/darwin-x64": "^0.28.2",
+    "@esbuild/linux-x64": "^0.28.2",
+    "@esbuild/win32-x64": "^0.28.2",
     "@rollup/rollup-darwin-arm64": "^4.57.1",
     "@rollup/rollup-darwin-x64": "^4.57.1",
     "@rollup/rollup-linux-x64-gnu": "^4.57.1",
@@ -99,8 +99,8 @@
     "prettier-plugin-tailwindcss": "^0.7.2",
     "proper-lockfile": "^4.1.2",
     "tailwindcss": "^4",
-    "tsx": "4.21.0",
+    "tsx": "^4.23.16",
     "typescript": "^5.9.3",
-    "vitest": "^4.0.18"
+    "vitest": "^4.1.12"
   }
 }
