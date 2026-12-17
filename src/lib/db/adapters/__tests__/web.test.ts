@@ -5,6 +5,8 @@ const sqlState = vi.hoisted(() => {
   const databaseInputs: Array<Uint8Array | undefined> = [];
   const db = {
     run: vi.fn(),
+    export: vi.fn(() => new Uint8Array([9, 8, 7])),
+    prepare: vi.fn(),
   };
   const Database = vi.fn(function Database(data?: Uint8Array) {
     databaseInputs.push(data);
@@ -211,5 +213,77 @@ describe('WebAdapter.create IndexedDB loading', () => {
     await expect(WebAdapter.create()).rejects.toBe(failure);
     expect(sqlState.Database).not.toHaveBeenCalled();
     expect(close).toHaveBeenCalledOnce();
+  });
+
+  it('closes IndexedDB after persist() and rejects when a write transaction aborts', async () => {
+    const readTx = createReadTransaction({});
+    const readIdb = createIdb(readTx);
+
+    const writeError = new Error('QuotaExceededError');
+    const writeReq = {
+      error: null as Error | null,
+      onerror: null as (() => void) | null,
+    };
+    const writeTx = {
+      error: writeError as Error | null,
+      objectStore: vi.fn(() => ({
+        put: vi.fn(() => {
+          queueMicrotask(() => {
+            writeTx.onabort?.();
+          });
+          return writeReq;
+        }),
+      })),
+      oncomplete: null as (() => void) | null,
+      onerror: null as (() => void) | null,
+      onabort: null as (() => void) | null,
+    };
+    const writeIdb = createIdb(writeTx as unknown as FakeReadTransaction);
+
+    let openCount = 0;
+    installIndexedDbOpen(() => {
+      const targetIdb = openCount++ === 0 ? readIdb.idb : writeIdb.idb;
+      const request: FakeOpenRequest = {
+        result: targetIdb,
+        error: null,
+        onupgradeneeded: null,
+        onsuccess: null,
+        onerror: null,
+      };
+      queueMicrotask(() => request.onsuccess?.());
+      return request as unknown as IDBOpenDBRequest;
+    });
+
+    const adapter = await WebAdapter.create();
+    const outcome = await Promise.race([
+      adapter.persist().then(
+        () => 'resolved',
+        (err) => err,
+      ),
+      new Promise((resolve) => setTimeout(() => resolve('timed-out'), 200)),
+    ]);
+
+    expect(outcome).toBe(writeError);
+    expect(writeIdb.close).toHaveBeenCalledOnce();
+  });
+
+  it('frees the prepared statement when query() throws during step()', async () => {
+    const readTx = createReadTransaction({});
+    const { idb } = createIdb(readTx);
+    installSuccessfulOpen(idb);
+
+    const free = vi.fn();
+    sqlState.db.prepare.mockReturnValueOnce({
+      bind: vi.fn(),
+      step: vi.fn(() => {
+        throw new Error('sqlite step failure');
+      }),
+      getAsObject: vi.fn(),
+      free,
+    });
+
+    const adapter = await WebAdapter.create();
+    await expect(adapter.query('SELECT 1')).rejects.toThrow('sqlite step failure');
+    expect(free).toHaveBeenCalledOnce();
   });
 });

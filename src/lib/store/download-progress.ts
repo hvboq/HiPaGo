@@ -893,6 +893,7 @@ async function finalizeSpecificNativeRun(row: DBDownload): Promise<boolean> {
 async function pauseAndroidNativeRun(row: DBDownload): Promise<boolean> {
   const runId = row.nativeRunId;
   if (!runId) return false;
+  if (row.status === 'failed' || row.status === 'complete') return false;
   if (await finalizeSpecificNativeRun(row)) return true;
   const result = await cancelAndroidNativeWork(row.galleryId, runId);
   if (!(await confirmNativeRunStopped(row.galleryId, runId, result))) return false;
@@ -1448,8 +1449,19 @@ export async function processQueue(options: { onlyGalleryId?: number } = {}): Pr
       // claim; re-read the row before any network/detail work and honour it.
       if (await claimedRunWasStopped(id, next.nativeRunId ?? null)) {
         const claimedRow = await getDownload(id).catch(() => null);
-        if (globalPaused && claimedRow?.status === 'downloading') {
-          await setDownloadError(id, 'paused', null).catch(() => {});
+        if (
+          globalPaused &&
+          claimedRow?.status === 'downloading' &&
+          (claimedRow.nativeRunId ?? null) === (next.nativeRunId ?? null)
+        ) {
+          if (next.nativeRunId) {
+            await transitionNativeDownloadRun(id, next.nativeRunId, 'paused', null, {
+              clearQueuePosition: false,
+              ensureQueuePosition: true,
+            }).catch(() => false);
+          } else {
+            await setDownloadError(id, 'paused', null).catch(() => {});
+          }
         }
         clearStoppedClaimedRun(id);
         continue;
@@ -2687,7 +2699,7 @@ export const useDownloadProgressStore = create<DownloadProgressState>()((set, ge
         } else {
           // Not-yet-started queued item → just hold it.
           const row = await getDownload(id).catch(() => null);
-          if (row?.nativeRunId) {
+          if (row?.nativeRunId && row.status !== 'failed' && row.status !== 'complete') {
             pausingClaimed.add(id);
             if (await pauseAndroidNativeRun(row)) {
               setEntry(id, null);
@@ -2731,9 +2743,15 @@ export const useDownloadProgressStore = create<DownloadProgressState>()((set, ge
       }
     },
     resume: async (id) => {
+      await awaitQueueMutationBarrier(id);
+      if (isGalleryDeleting(id) || cancellingActions.has(id) || pausingActions.has(id)) return;
+      const deleteGeneration = getDeleteClaimGeneration(id);
       const row = await getDownload(id).catch(() => null);
+      if (deletionChanged(id, deleteGeneration) || cancellingActions.has(id) || pausingActions.has(id)) {
+        return;
+      }
       const resumed = row?.status === 'paused' ? await resumePausedDownloadRow(row) : false;
-      if (resumed && !globalPaused) void processQueue();
+      if (resumed && !globalPaused && !deletionChanged(id, deleteGeneration)) void processQueue();
       await refreshQueue();
     },
     reorder: async (id, newPos) => {
@@ -2774,7 +2792,10 @@ export const useDownloadProgressStore = create<DownloadProgressState>()((set, ge
         if (row.status === 'queued') targetIds.add(row.galleryId);
       }
       for (const row of lifecycleRows) {
-        if (row.status === 'downloading' || row.nativeRunId != null) {
+        if (
+          row.status === 'downloading' ||
+          ((row.status === 'queued' || row.status === 'paused') && row.nativeRunId != null)
+        ) {
           targetIds.add(row.galleryId);
         }
       }
@@ -2814,7 +2835,13 @@ export const useDownloadProgressStore = create<DownloadProgressState>()((set, ge
         rows = [];
       }
       for (const r of rows) {
-        if (r.status === 'paused') await resumePausedDownloadRow(r);
+        if (
+          r.status === 'paused' &&
+          !isGalleryDeleting(r.galleryId) &&
+          !cancellingActions.has(r.galleryId)
+        ) {
+          await resumePausedDownloadRow(r);
+        }
       }
       armAutoRetryTimer();
       void processQueue();

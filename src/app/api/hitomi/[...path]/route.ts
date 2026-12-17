@@ -12,17 +12,26 @@ export async function GET(
   { params }: { params: Promise<{ path: string[] }> },
 ) {
   const { path } = await params;
-  const targetPath = path.join('/');
 
-  // Validate path to prevent traversal and unexpected requests
-  // Allow spaces and common characters found in tag names (e.g. "blue archive")
-  if (/\.\.|\/\/|\x00/.test(targetPath) || !/^[\w.\-/ ()':]+$/.test(targetPath)) {
+  // Validate each segment individually to block path traversal, empty segments,
+  // backslashes, and control characters while allowing valid hitomi tag names
+  // (e.g. "fate/grand order", "love live!", "dungeons & dragons", non-ASCII).
+  if (
+    !Array.isArray(path) ||
+    path.length === 0 ||
+    path.some((seg) => {
+      if (!seg || seg === '.' || seg === '..') return true;
+      if (/[\x00-\x1f\x7f\\]/.test(seg)) return true;
+      return seg.split('/').some((part) => part === '.' || part === '..');
+    })
+  ) {
     return NextResponse.json({ error: 'Invalid path' }, { status: 400 });
   }
 
   const url = new URL(request.url);
-  // Re-encode path segments for upstream (Next.js decodes %20 → space in params)
-  const encodedPath = targetPath.split('/').map(encodeURIComponent).join('/');
+  // Encode each Next.js catch-all segment individually so encoded slashes inside
+  // a single tag filename (e.g. "fate/grand order-all.nozomi") stay %2F.
+  const encodedPath = path.map(encodeURIComponent).join('/');
   const targetUrl = `${LTN_BASE}/${encodedPath}${url.search}`;
 
   const headers = buildProxyUpstreamHeaders(request.headers);
@@ -42,7 +51,10 @@ export async function GET(
 
     responseHeaders.set('Content-Length', String(body.byteLength));
     responseHeaders.set('Access-Control-Allow-Origin', '*');
-    responseHeaders.set('Cache-Control', 'public, max-age=3600');
+    responseHeaders.set(
+      'Cache-Control',
+      response.ok || response.status === 206 ? 'public, max-age=3600' : 'no-store',
+    );
     applyProxySecurityHeaders(responseHeaders);
 
     return new NextResponse(body, {

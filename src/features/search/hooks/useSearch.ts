@@ -31,7 +31,8 @@ export function useSearch() {
     void localFavoriteRevision;
     if (debounceRef.current) clearTimeout(debounceRef.current);
 
-    const activeTerm = autocompleteQuery?.trim() ?? '';
+    const rawTerm = autocompleteQuery?.trim() ?? '';
+    const activeTerm = rawTerm.startsWith('-') ? rawTerm.slice(1) : rawTerm;
 
     if (!activeTerm) {
       clearSuggestions();

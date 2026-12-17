@@ -285,6 +285,13 @@ describe('getSuggestionsForQuery', () => {
     expect(apiClient.fetchUrl).not.toHaveBeenCalled();
   });
 
+  it('returns empty array without fetching when a typed prefix has no tag value (e.g. "artist:")', async () => {
+    expect(await getSuggestionsForQuery('artist:')).toEqual([]);
+    expect(await getSuggestionsForQuery('female:   ')).toEqual([]);
+    expect(await getSuggestionsForQuery('작가:')).toEqual([]);
+    expect(apiClient.fetchUrl).not.toHaveBeenCalled();
+  });
+
   it('returns empty array on fetch error', async () => {
     vi.mocked(apiClient.fetchUrl).mockRejectedValue(new Error('Network error'));
 

@@ -55,32 +55,46 @@ export function useSearchInputState(options: UseSearchInputStateOptions = {}) {
     }
   }, []);
 
-  // Extract the current token being typed (last whitespace-separated token)
-  // This is used for autocomplete
+  // Extract the current token being typed (last whitespace-separated token).
+  // Returns null when the input is empty or ends with whitespace (token finished).
   const currentToken = useMemo(() => {
-    const trimmed = value.trimEnd();
-    if (!trimmed) return null;
-    const parts = trimmed.split(/\s+/);
-    return parts[parts.length - 1] || null;
+    if (!value || /\s$/.test(value)) return null;
+    const match = /\S+$/.exec(value);
+    return match ? match[0] : null;
   }, [value]);
 
-  // Insert a tag suggestion: replace the current token with the full tag.
+  // Insert a tag suggestion: replace the active token (or append after trailing
+  // whitespace) with the full tag, preserving any leading '-' exclusion prefix.
   // The inserted token matches the script the user is typing — when the active
   // token contains Hangul and a Korean name is available, the Korean
   // search-format token is inserted (e.g. 여자:로리); otherwise English
   // (female:loli). The clicked suggestion always carries the exact English tag.
   const insertSuggestion = useCallback((tag: string, tagType: string, localName?: string) => {
-    const trimmed = value.trimEnd();
-    const lastSpaceIdx = trimmed.lastIndexOf(' ');
-    const prefix = lastSpaceIdx >= 0 ? trimmed.slice(0, lastSpaceIdx + 1) : '';
-    const activeToken = trimmed.slice(lastSpaceIdx + 1);
+    const endsWithSpace = /\s$/.test(value);
+    let prefix: string;
+    let activeToken: string;
+
+    if (!value.trim()) {
+      prefix = '';
+      activeToken = '';
+    } else if (endsWithSpace) {
+      prefix = `${value.trimEnd()} `;
+      activeToken = '';
+    } else {
+      const match = /\S+$/.exec(value);
+      activeToken = match ? match[0] : '';
+      prefix = match ? value.slice(0, match.index) : '';
+    }
+
+    const isNegative = activeToken.startsWith('-');
+    const tokenBody = isNegative ? activeToken.slice(1) : activeToken;
 
     const fullTag =
-      localName && isHangul(activeToken)
+      localName && isHangul(tokenBody)
         ? buildKoreanToken(tagType as TagType, localName)
         : `${tagType}:${tagFromDisplay(tag, tagType as TagType).searchForm}`;
 
-    const newValue = prefix + fullTag + ' ';
+    const newValue = `${prefix}${isNegative ? '-' : ''}${fullTag} `;
     setValue(newValue);
     pushHistory(newValue);
   }, [value, pushHistory]);

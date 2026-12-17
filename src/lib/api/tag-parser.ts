@@ -12,16 +12,28 @@ export const TAG_TYPES: ReadonlyArray<{ urlType: string; defaultType: string }> 
   { urlType: 'tags', defaultType: 'tag' },
 ] as const;
 
-// Unescape HTML entities: named + numeric decimal + numeric hex
+const NAMED_HTML_ENTITIES: Record<string, string> = {
+  amp: '&',
+  lt: '<',
+  gt: '>',
+  quot: '"',
+  apos: "'",
+};
+
+// Single-pass HTML entity decoder (named + numeric decimal + numeric hex).
+// Single-pass decoding avoids double-unescaping sequences like `&amp;lt;`.
 function unescapeHtml(s: string): string {
-  return s
-    .replace(/&#x([0-9a-fA-F]+);/g, (_, hex) => String.fromCodePoint(parseInt(hex, 16)))
-    .replace(/&#(\d+);/g, (_, dec) => String.fromCodePoint(parseInt(dec, 10)))
-    .replace(/&amp;/g, '&')
-    .replace(/&lt;/g, '<')
-    .replace(/&gt;/g, '>')
-    .replace(/&quot;/g, '"')
-    .replace(/&#39;/g, "'");
+  return s.replace(
+    /&(?:#x([0-9a-fA-F]+)|#(\d+)|(amp|lt|gt|quot|apos));/g,
+    (match, hex: string | undefined, dec: string | undefined, named: string | undefined) => {
+      if (named) return NAMED_HTML_ENTITIES[named];
+      const codePoint = hex ? parseInt(hex, 16) : parseInt(dec!, 10);
+      if (!Number.isSafeInteger(codePoint) || codePoint < 0 || codePoint > 0x10ffff) {
+        return match;
+      }
+      return String.fromCodePoint(codePoint);
+    },
+  );
 }
 
 // Strip all HTML tags from a string
@@ -56,7 +68,7 @@ export function parseTagsFromHtml(html: string, defaultType: string): ParsedTag[
     const countStr = match[3];
 
     const href = unescapeHtml(hrefRaw);
-    let name = stripHtmlTags(nameHtml).trim();
+    let name = unescapeHtml(stripHtmlTags(nameHtml)).trim();
     const count = parseInt(countStr.replace(/,/g, ''), 10);
 
     if (!name) continue;

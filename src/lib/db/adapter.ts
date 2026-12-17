@@ -145,7 +145,11 @@ export async function withTransaction<T>(fn: (db: DbAdapter) => Promise<T>): Pro
       await db.exec('COMMIT');
       return result;
     } catch (e) {
-      await db.exec('ROLLBACK');
+      try {
+        await db.exec('ROLLBACK');
+      } catch {
+        // Preserve the original failure when SQLite already rolled back or closed.
+      }
       throw e;
     }
   } finally {

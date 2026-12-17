@@ -181,4 +181,25 @@ describe('withTransaction', () => {
       'execute:logical-outside',
     ]);
   });
+
+  it('preserves the original error if ROLLBACK itself throws', async () => {
+    const adapter = new TransactionProbeAdapter();
+    const originalExec = adapter.exec.bind(adapter);
+    adapter.exec = async (sql: string) => {
+      if (sql === 'ROLLBACK') {
+        adapter.events.push('ROLLBACK:fail');
+        throw new Error('cannot rollback - no transaction is active');
+      }
+      return originalExec(sql);
+    };
+    setDb(adapter);
+
+    await expect(
+      withTransaction(async () => {
+        adapter.events.push('work:boom');
+        throw new Error('disk full');
+      }),
+    ).rejects.toThrow('disk full');
+    expect(adapter.events).toEqual(['BEGIN', 'work:boom', 'ROLLBACK:fail']);
+  });
 });

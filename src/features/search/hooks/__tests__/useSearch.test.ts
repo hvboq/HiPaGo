@@ -364,4 +364,26 @@ describe('useSearch autocomplete term selection', () => {
     expect(mockSetSuggestions).toHaveBeenCalledTimes(1);
     expect(mockSetSuggestions).toHaveBeenCalledWith([{ tag: 'latest-result' }]);
   });
+
+  it('strips a leading negative exclusion prefix (-) before local and remote autocomplete lookup', async () => {
+    mockSearchLocalTags.mockResolvedValueOnce([{ tag: 'yaoi' }]);
+    storeState = {
+      ...storeState,
+      autocompleteQuery: '-male:ya',
+    };
+
+    const { rerender } = renderHook(() => useSearch());
+    await vi.advanceTimersByTimeAsync(100);
+    expect(mockSearchLocalTags).toHaveBeenCalledWith('ya', 'male');
+
+    dbReady = false;
+    mockGetSuggestionsForQuery.mockResolvedValueOnce([{ tag: 'yaoi' }]);
+    storeState = {
+      ...storeState,
+      autocompleteQuery: '-yaoi',
+    };
+    rerender();
+    await vi.advanceTimersByTimeAsync(200);
+    expect(mockGetSuggestionsForQuery).toHaveBeenCalledWith('yaoi');
+  });
 });

@@ -3,16 +3,52 @@
 import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import { SearchInput } from '@/shared/components/SearchInput';
 import { SuggestionDropdown } from '@/features/search/components/SuggestionDropdown';
-import { parseToken } from '@/shared/utils/parse-token';
 import { searchLocalTags } from '@/lib/db/search-local';
 import { getSuggestionsForQuery } from '@/lib/api/search';
 import { useDbStatusStore } from '@/lib/store/db-status';
 import { useClickOutside } from '@/shared/hooks/useClickOutside';
 import { useSearchInputState } from '@/shared/hooks/useSearchInputState';
 import { isHangul, KOREAN_LABEL_TO_TYPE } from '@/lib/utils/tag-query';
+import { tagFromSearch } from '@/lib/utils/hitomi-tag';
+import { useTagI18nStore } from '@/lib/store/tag-i18n';
 import type { TagType, Suggestion } from '@/lib/utils/types';
 import { useSettingsStore } from '@/lib/store/settings';
 import { prioritizeSuggestions } from '@/lib/utils/tag-favorites';
+
+const VALID_FILTER_TAG_TYPES = new Set<string>([
+  'artist',
+  'group',
+  'series',
+  'character',
+  'tag',
+  'male',
+  'female',
+  'type',
+  'language',
+]);
+
+function resolveFilterPrefixType(rawType: string): TagType | undefined {
+  if (KOREAN_LABEL_TO_TYPE[rawType]) return KOREAN_LABEL_TO_TYPE[rawType];
+  const lower = rawType.toLowerCase();
+  if (VALID_FILTER_TAG_TYPES.has(lower)) return lower as TagType;
+  return undefined;
+}
+
+function parseFilterTagToken(token: string): { type: TagType; name: string } | null {
+  const colonIdx = token.indexOf(':');
+  if (colonIdx <= 0) return null;
+  const resolvedType = resolveFilterPrefixType(token.slice(0, colonIdx));
+  if (!resolvedType) return null;
+  const rawName = token.slice(colonIdx + 1);
+  if (!rawName) return null;
+
+  const displayName = tagFromSearch(rawName, resolvedType).displayForm;
+  if (isHangul(displayName)) {
+    const match = useTagI18nStore.getState().reverseLookup(displayName, { type: resolvedType });
+    if (match) return { type: match.type as TagType, name: match.name };
+  }
+  return { type: resolvedType, name: displayName };
+}
 
 export interface FilterBarProps {
   onFilterChange: (filters: {
@@ -41,7 +77,9 @@ export function FilterBar({ onFilterChange, placeholder }: FilterBarProps) {
 
   const activeToken = currentToken || '';
   const colonIdx = activeToken.indexOf(':');
-  const searchTerm = colonIdx > 0 ? activeToken.slice(colonIdx + 1) : activeToken;
+  const rawType = colonIdx > 0 ? activeToken.slice(0, colonIdx) : undefined;
+  const typeFilter = rawType ? resolveFilterPrefixType(rawType) : undefined;
+  const searchTerm = typeFilter ? activeToken.slice(colonIdx + 1) : activeToken;
   const canSuggest = searchTerm.length >= 2 && (dbReady || !isHangul(searchTerm));
 
   const prioritizedSuggestions = useMemo(
@@ -97,11 +135,6 @@ export function FilterBar({ onFilterChange, placeholder }: FilterBarProps) {
     const timer = setTimeout(
       async () => {
         try {
-          const rawType = colonIdx > 0 ? activeToken.slice(0, colonIdx) : undefined;
-          // Accept Korean type labels (여자:, 작가:, …) as well as English types.
-          const typeFilter = rawType
-            ? (KOREAN_LABEL_TO_TYPE[rawType] ?? (rawType as TagType))
-            : undefined;
           const results = dbReady
             ? await searchLocalTags(searchTerm, typeFilter, 10)
             : await getSuggestionsForQuery(activeToken);
@@ -118,20 +151,19 @@ export function FilterBar({ onFilterChange, placeholder }: FilterBarProps) {
     );
 
     return () => clearTimeout(timer);
-  }, [activeToken, canSuggest, colonIdx, dbReady, localFavoriteRevision, searchTerm]);
+  }, [activeToken, canSuggest, dbReady, localFavoriteRevision, searchTerm, typeFilter]);
 
   // Notify parent when value changes
   useEffect(() => {
-    const tags = value
-      .split(/\s+/)
-      .map((t) => parseToken(t))
-      .filter(Boolean)
-      .map((p) => ({ type: p!.type as TagType, name: p!.tag }));
-    const titleQuery = value
-      .split(/\s+/)
-      .filter((t) => !parseToken(t))
-      .join(' ')
-      .trim();
+    const tokens = value.split(/\s+/).filter(Boolean);
+    const tags: Array<{ type: TagType; name: string }> = [];
+    const titleTokens: string[] = [];
+    for (const token of tokens) {
+      const parsed = parseFilterTagToken(token);
+      if (parsed) tags.push(parsed);
+      else titleTokens.push(token);
+    }
+    const titleQuery = titleTokens.join(' ').trim();
     onFilterChange({ tags, titleQuery });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [value]);
@@ -157,7 +189,9 @@ export function FilterBar({ onFilterChange, placeholder }: FilterBarProps) {
       const tokens = text.split(/\s+/);
       const token = tokens[tokens.length - 1] || '';
       const idx = token.indexOf(':');
-      const term = idx > 0 ? token.slice(idx + 1) : token;
+      const rawPrefix = idx > 0 ? token.slice(0, idx) : undefined;
+      const prefixType = rawPrefix ? resolveFilterPrefixType(rawPrefix) : undefined;
+      const term = prefixType ? token.slice(idx + 1) : token;
       if (term.length < 2 || (!dbReady && isHangul(term))) {
         setSuggestions([]);
         setShowDropdown(false);

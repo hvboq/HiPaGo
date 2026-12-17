@@ -4259,6 +4259,28 @@ describe('queue actions (AC-001 / Task B)', () => {
     expect(downloadRows.get(97)?.status).toBe('queued');
   });
 
+  it('pauseAll does not convert a failed row with a residual nativeRunId into a paused queue item', async () => {
+    androidFlag = true;
+    const runId = testRunId(98);
+    downloadRows.set(98, {
+      status: 'failed',
+      lastError: 'Network error',
+      pageCount: 2,
+      queuePosition: null,
+      nativeRunId: runId,
+    });
+    workerCurrentRuns.set('98', runId);
+
+    await useDownloadProgressStore.getState().pauseAll();
+
+    expect(downloadRows.get(98)?.status).toBe('failed');
+    expect(downloadRows.get(98)?.lastError).toBe('Network error');
+    expect(downloadRows.get(98)?.queuePosition).toBeNull();
+    expect(useDownloadProgressStore.getState().queue).not.toContainEqual(
+      expect.objectContaining({ id: 98 }),
+    );
+  });
+
   it('resume re-drives the processor and continues a paused item', async () => {
     queue.push({ id: 9, pageCount: 2, paused: true });
     downloadRows.set(9, { status: 'paused', pageCount: 2, queuePosition: 9 });
@@ -4977,5 +4999,54 @@ describe('reconcileQueue (AC-007)', () => {
     expect(dueRequeued).toContain(15);
     expect(workOrderWrites.map((w) => w.galleryId)).toContain('15');
     expect(workerEnqueues).toContain('15');
+  });
+
+  it('Android: globalPaused during dequeue clears pre-handoff nativeRunId via guarded transition', async () => {
+    androidFlag = true;
+    queue.push({ id: 91, pageCount: 0, pos: 1 });
+    downloadRows.set(91, { status: 'queued', pageCount: 0, queuePosition: 1, nativeRunId: null });
+
+    let releaseDequeue!: () => void;
+    const dequeueGate = new Promise<void>((resolve) => {
+      releaseDequeue = resolve;
+    });
+    const origDequeue = vi.mocked(queueOps.dequeueNextQueued).getMockImplementation()!;
+    vi.mocked(queueOps.dequeueNextQueued).mockImplementationOnce(
+      async (onlyGalleryId, onClaimCandidate, nativeRunId) => {
+        await dequeueGate;
+        return origDequeue(onlyGalleryId, onClaimCandidate, nativeRunId);
+      },
+    );
+
+    const runPromise = processQueue();
+    await Promise.resolve();
+
+    // Pause the queue before dequeue claims the row (so pauseAll sees queued row,
+    // and dequeue's mock finishes claiming with a freshly generated nativeRunId).
+    const pausePromise = useDownloadProgressStore.getState().pauseAll();
+    releaseDequeue();
+    await Promise.all([runPromise, pausePromise]);
+
+    expect(downloadRows.get(91)?.status).toBe('paused');
+    expect(downloadRows.get(91)?.nativeRunId).toBeNull();
+    expect(downloadDb.setDownloadError).not.toHaveBeenCalledWith(91, 'paused', null);
+  });
+
+  it('resume and resumeAll do not re-queue a paused gallery whose deletion is in progress', async () => {
+    queue.push({ id: 92, pageCount: 2, paused: true, pos: 1 });
+    downloadRows.set(92, { status: 'paused', pageCount: 2, queuePosition: 1, nativeRunId: null });
+    expect(useZipExportStore.getState().claimDelete(92)).toBe(true);
+
+    try {
+      await useDownloadProgressStore.getState().resume(92);
+      expect(downloadRows.get(92)?.status).toBe('paused');
+      expect(queueOps.resumeQueued).not.toHaveBeenCalledWith(92);
+
+      await useDownloadProgressStore.getState().resumeAll();
+      expect(downloadRows.get(92)?.status).toBe('paused');
+      expect(queueOps.resumeQueued).not.toHaveBeenCalledWith(92);
+    } finally {
+      useZipExportStore.getState().releaseDelete(92);
+    }
   });
 });

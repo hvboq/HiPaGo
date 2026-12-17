@@ -115,6 +115,26 @@ describe('parseTagsFromHtml', () => {
     const tags = parseTagsFromHtml(html, 'artist');
     expect(tags[0].count).toBe(1234567);
   });
+
+  it('unescapes HTML entities in tag names without stripping decoded angle brackets or double-unescaping', () => {
+    const html = `
+      <div class="content"><ul>
+        <li><a href="/series/girls&#39;+frontline-all.html">girls&#39; frontline</a> (1,200)</li>
+        <li><a href="/series/dungeons+%26+dragons-all.html">dungeons &amp; dragons</a> (300)</li>
+        <li><a href="/tag/heart-all.html"><span>&lt;3 &quot;quote&quot; &apos;apos&apos; &#x2605;</span></a> (42)</li>
+        <li><a href="/tag/literal-all.html">a &amp;lt; b</a> (5)</li>
+        <li><a href="/tag/badcp-all.html">bad &#99999999; entity</a> (1)</li>
+      </ul></div>
+    `;
+    const tags = parseTagsFromHtml(html, 'series');
+    expect(tags).toEqual([
+      { name: "girls' frontline", count: 1200, type: 'series' },
+      { name: 'dungeons & dragons', count: 300, type: 'series' },
+      { name: `<3 "quote" 'apos' ★`, count: 42, type: 'series' },
+      { name: 'a &lt; b', count: 5, type: 'series' },
+      { name: 'bad &#99999999; entity', count: 1, type: 'series' },
+    ]);
+  });
 });
 
 describe('parseNavUrls', () => {

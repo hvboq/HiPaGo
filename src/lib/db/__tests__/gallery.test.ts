@@ -310,6 +310,40 @@ describe('FAILED block DB behavior', () => {
     const relateRows = await queryAll<{ id: number }>('SELECT id FROM gallery_relate WHERE id = ?', [888]);
     expect(relateRows).toHaveLength(0);
   });
+
+  it('cleanupStaleCache preserves cached metadata for downloaded and history galleries alongside favorites', async () => {
+    const db = getDb();
+    const staleDate = new Date(Date.now() - 60 * 24 * 60 * 60 * 1000).toISOString();
+
+    for (const id of [1001, 1002, 1003, 1004]) {
+      await db.execute(
+        `INSERT INTO gallery (id, type, title, date, thumbnail, url, updatedAt) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+        [id, GalleryBlockType.DETAILED, `Gallery ${id}`, staleDate, '', '', staleDate],
+      );
+      await db.execute('INSERT INTO gallery_tag (id, tagId) VALUES (?, ?)', [id, 1]);
+      await saveGalleryImages(id, [
+        { width: 800, height: 1200, haswebp: 1, hasavif: 0, hasavifsmalltn: 0, name: '1.jpg', hash: `h${id}` },
+      ]);
+    }
+
+    await addFavorite(1002);
+    await db.execute(
+      `INSERT INTO download (galleryId, title, thumbnail, tags, pageCount, totalBytes, downloadedAt, status)
+       VALUES (?, ?, '', '{}', 1, 100, ?, 'complete')`,
+      [1003, 'Gallery 1003', staleDate],
+    );
+    await recordHistory(1004, 1, 1, 'page');
+
+    const removed = await cleanupStaleCache(30);
+
+    expect(removed).toBe(1);
+    expect(await getGalleryBlock(1001)).toBeNull();
+    expect(await getGalleryBlock(1002)).not.toBeNull();
+    expect(await getGalleryBlock(1003)).not.toBeNull();
+    expect(await getGalleryImages(1003)).toHaveLength(1);
+    expect(await getGalleryBlock(1004)).not.toBeNull();
+    expect(await getGalleryImages(1004)).toHaveLength(1);
+  });
 });
 
 describe('getGalleryBlock updatedAt field', () => {

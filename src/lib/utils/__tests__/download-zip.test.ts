@@ -1504,6 +1504,98 @@ describe('downloadGalleryToLibrary', () => {
     expect(await storeWithExists.getImage(23, 1, 'webp')).toEqual(new Uint8Array([5]));
   });
 
+  it('resume refetches deleted first page (checkpoint index 0) without truncating the stored manifest', async () => {
+    await memStore.putImage(
+      24,
+      -1,
+      new TextEncoder().encode(JSON.stringify(['webp', 'jpg', 'webp'])),
+      'json',
+    );
+    // Page 0 (checkpoint pageCount === 1) was deleted externally; pages 1 and 2 remain on disk.
+    await memStore.putImage(24, 1, new Uint8Array([2, 2]), 'jpg');
+    await memStore.putImage(24, 2, new Uint8Array([3, 3]), 'webp');
+    vi.mocked(apiClient.fetchUrl).mockResolvedValue(
+      makeFetchResponse('image/avif', new Uint8Array([9, 9])),
+    );
+    const files = [makeFile('a'), makeFile('b'), makeFile('c')];
+
+    await downloadGalleryToLibrary(
+      24,
+      'G',
+      'thumb.jpg',
+      files,
+      makeGgConfig(),
+      {},
+      undefined,
+      undefined,
+      { resume: true },
+    );
+
+    expect(apiClient.fetchUrl).toHaveBeenCalledTimes(1);
+    const manifest = await memStore.getImage(24, -1, 'json');
+    expect(JSON.parse(new TextDecoder().decode(manifest!))).toEqual(['avif', 'jpg', 'webp']);
+    await expect(hasCompleteDownloadedGallery(24, 3)).resolves.toBe(true);
+  });
+
+  it('resume refetches a deleted 10th page (checkpoint index 9) in a 12-page gallery and preserves the full manifest', async () => {
+    const initialExts = Array.from({ length: 12 }, () => 'webp');
+    await memStore.putImage(25, -1, new TextEncoder().encode(JSON.stringify(initialExts)), 'json');
+    for (let i = 0; i < 12; i++) {
+      if (i !== 9) await memStore.putImage(25, i, new Uint8Array([i + 1]), 'webp');
+    }
+    vi.mocked(apiClient.fetchUrl).mockResolvedValue(
+      makeFetchResponse('image/avif', new Uint8Array([99])),
+    );
+    const files = Array.from({ length: 12 }, (_, i) => makeFile(`p${i}.jpg`));
+
+    await downloadGalleryToLibrary(
+      25,
+      'G12',
+      'thumb.jpg',
+      files,
+      makeGgConfig(),
+      {},
+      undefined,
+      undefined,
+      { resume: true },
+    );
+
+    expect(apiClient.fetchUrl).toHaveBeenCalledTimes(1);
+    const expectedExts = initialExts.map((ext, i) => (i === 9 ? 'avif' : ext));
+    const manifest = await memStore.getImage(25, -1, 'json');
+    expect(JSON.parse(new TextDecoder().decode(manifest!))).toEqual(expectedExts);
+    await expect(hasCompleteDownloadedGallery(25, 12)).resolves.toBe(true);
+  });
+
+  it('resume refetches a zero-byte torn page even when the store omits imageExists', async () => {
+    await memStore.putImage(
+      26,
+      -1,
+      new TextEncoder().encode(JSON.stringify(['webp', 'webp'])),
+      'json',
+    );
+    await memStore.putImage(26, 0, new Uint8Array([1, 2]), 'webp');
+    await memStore.putImage(26, 1, new Uint8Array(0), 'webp');
+    vi.mocked(apiClient.fetchUrl).mockResolvedValue(
+      makeFetchResponse('image/webp', new Uint8Array([8, 9])),
+    );
+
+    await downloadGalleryToLibrary(
+      26,
+      'Torn',
+      'thumb.jpg',
+      [makeFile('a'), makeFile('b')],
+      makeGgConfig(),
+      {},
+      undefined,
+      undefined,
+      { resume: true },
+    );
+
+    expect(apiClient.fetchUrl).toHaveBeenCalledTimes(1);
+    expect(await memStore.getImage(26, 1, 'webp')).toEqual(new Uint8Array([8, 9]));
+  });
+
   // AC-005: default (no opts) is byte-identical — a full download, nothing skipped.
   it('without resume, a fresh download fetches every page', async () => {
     await memStore.putImage(11, -1, new TextEncoder().encode(JSON.stringify(['webp'])), 'json');
@@ -1818,6 +1910,19 @@ describe('hasCompleteDownloadedGallery', () => {
     await memStore.putImage(34, 2, new Uint8Array([1]), 'webp');
 
     await expect(hasCompleteDownloadedGallery(34, 2)).resolves.toBe(false);
+  });
+
+  it('returns false when a page file is zero bytes and the store omits imageExists', async () => {
+    await memStore.putImage(
+      35,
+      -1,
+      new TextEncoder().encode(JSON.stringify(['webp', 'webp'])),
+      'json',
+    );
+    await memStore.putImage(35, 0, new Uint8Array([1]), 'webp');
+    await memStore.putImage(35, 1, new Uint8Array(0), 'webp');
+
+    await expect(hasCompleteDownloadedGallery(35, 2)).resolves.toBe(false);
   });
 });
 

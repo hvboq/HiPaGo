@@ -635,4 +635,56 @@ describe('AndroidPublicDownloadStore — Android-specific behaviour', () => {
     const back = await store.getImage(111, -1, 'json');
     expect(back).toEqual(manifest);
   });
+
+  it('putImage creates and writes into the explicit folderName when the directory does not exist yet', async () => {
+    const bytes = makeBytes(12, 0x33);
+    const folderName = '1234 Retried Gallery';
+
+    await store.putImage(1234, 0, bytes, 'webp', { folderName });
+
+    expect(fakeLib.dirs.has(`${LIB}/${folderName}`)).toBe(true);
+    expect(fakeLib.files.has(`${LIB}/${folderName}/0001.webp`)).toBe(true);
+    expect(fakeLib.files.has(`${LIB}/1234/0001.webp`)).toBe(false);
+    await expect(store.getImage(1234, 0, 'webp', { folderName })).resolves.toEqual(bytes);
+  });
+
+  it('putImageFromFile creates and copies into the explicit folderName when the directory does not exist yet', async () => {
+    const srcPath = '/fake/cache/retry_001.webp';
+    const srcData = toBase64(makeBytes(12, 0x44));
+    fakeLib.files.set(srcPath, srcData);
+    const folderName = '1235 Retried Copy';
+
+    const size = await store.putImageFromFile(1235, 0, srcPath, 'webp', { folderName });
+
+    expect(size).toBe(12);
+    expect(fakeLib.dirs.has(`${LIB}/${folderName}`)).toBe(true);
+    expect(fakeLib.files.has(`${LIB}/${folderName}/0001.webp`)).toBe(true);
+    expect(fakeLib.files.has(`${LIB}/1235/0001.webp`)).toBe(false);
+    await expect(store.getImage(1235, 0, 'webp', { folderName })).resolves.toEqual(
+      fromBase64(srcData),
+    );
+  });
+
+  it('rejects an unsafe folderName on putImage instead of falling back to a bare gallery id', async () => {
+    await expect(
+      store.putImage(1236, 0, makeBytes(8, 0x55), 'webp', { folderName: '../escape' }),
+    ).rejects.toThrow(/unsafe/i);
+    expect(fakeLib.files.has(`${LIB}/1236/0001.webp`)).toBe(false);
+  });
+
+  it('listGalleries deduplicates title-alias folders and ignores non-gallery filenames starting with digits', async () => {
+    await store.putImage(777, 0, makeBytes(120, 0xaa), 'webp', { folderName: '777 Old Title' });
+    await store.putImage(777, 0, makeBytes(120, 0xbb), 'webp', { folderName: '777 New Title' });
+    // Non-gallery file whose name starts with digits (e.g., backup artifact)
+    await fakeLib.writeFile({
+      path: `${LIB}/999backup.json`,
+      dataBase64: toBase64(makeBytes(10, 0x01)),
+    });
+
+    const ids = await store.listGalleries();
+    expect(ids).toEqual([777]);
+
+    const totalUsage = await store.usage();
+    expect(totalUsage).toBe(120);
+  });
 });

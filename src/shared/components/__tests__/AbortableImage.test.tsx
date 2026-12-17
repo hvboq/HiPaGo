@@ -348,4 +348,38 @@ describe('AbortableImage retry behavior', () => {
 
     vi.useRealTimers();
   });
+
+  it('cancels a pending retry timeout when src changes so it does not abort and reset the new image', () => {
+    vi.useFakeTimers();
+
+    const { container, rerender } = render(
+      <AbortableImage src="https://example.com/first.jpg" alt="test" loading="eager" />,
+    );
+    const img = container.querySelector('img') as HTMLImageElement;
+
+    // Trigger first error -> schedules a 1000ms retry timeout for first.jpg
+    fireEvent.error(img);
+
+    // Switch to second.jpg before the 1000ms retry timer fires
+    rerender(<AbortableImage src="https://example.com/second.jpg" alt="test" loading="eager" />);
+
+    const srcSetValues: string[] = [];
+    const descriptor = Object.getOwnPropertyDescriptor(HTMLImageElement.prototype, 'src')!;
+    Object.defineProperty(img, 'src', {
+      configurable: true,
+      get() {
+        return descriptor.get!.call(this);
+      },
+      set(val: string) {
+        srcSetValues.push(val);
+        descriptor.set!.call(this, val);
+      },
+    });
+
+    // Advance past the old 1000ms retry delay: the stale timer must NOT clear/reset img.src
+    vi.advanceTimersByTime(1500);
+    expect(srcSetValues).toEqual([]);
+
+    vi.useRealTimers();
+  });
 });

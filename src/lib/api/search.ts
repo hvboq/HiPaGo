@@ -526,7 +526,9 @@ export async function getSuggestionsForQuery(
 ): Promise<Suggestion[]> {
   const { tagType, tag } = parseQuery(query);
   const field = tagType || 'global';
-  const term = (tag || query).toLowerCase();
+  // If a namespace prefix was parsed (e.g. "artist:"), an empty tag means the
+  // user hasn't typed a search term yet — do not fall back to raw `query`.
+  const term = (tagType ? tag : tag || query).trim().toLowerCase();
 
   if (!term) return [];
 

@@ -165,6 +165,35 @@ export class AndroidPublicDownloadStore implements DownloadStore {
     this.folderCache.set(galleryId, folder);
   }
 
+  private async resolveOrCreateFolder(
+    libDir: string,
+    galleryId: number,
+    options?: DownloadStoreLookupOptions,
+  ): Promise<string> {
+    const preferred = options?.folderName?.trim();
+    if (preferred) {
+      if (!this.isSafeFolderName(preferred)) {
+        throw new Error(`Unsafe download folder name: ${preferred}`);
+      }
+      let folder = await this.resolveFolder(galleryId, options);
+      if (!folder) {
+        folder = preferred;
+        await PublicLibrary.mkdir({ path: `${libDir}/${folder}` });
+        this.folderCache.set(galleryId, folder);
+      }
+      return folder;
+    }
+
+    let folder = await this.resolveFolder(galleryId);
+    if (!folder) {
+      // No title available here — create a bare numeric folder as last resort.
+      folder = String(galleryId);
+      await PublicLibrary.mkdir({ path: `${libDir}/${folder}` });
+      this.folderCache.set(galleryId, folder);
+    }
+    return folder;
+  }
+
   // ── putImage ───────────────────────────────────────────────────────────────
 
   async putImage(
@@ -175,13 +204,7 @@ export class AndroidPublicDownloadStore implements DownloadStore {
     options?: DownloadStoreLookupOptions,
   ): Promise<void> {
     const libDir = await ensureLibraryDir();
-    let folder = await this.resolveFolder(galleryId, options);
-    if (!folder) {
-      // No title available here — create a bare numeric folder as last resort.
-      folder = String(galleryId);
-      await PublicLibrary.mkdir({ path: `${libDir}/${folder}` });
-      this.folderCache.set(galleryId, folder);
-    }
+    const folder = await this.resolveOrCreateFolder(libDir, galleryId, options);
     const filePath = `${libDir}/${folder}/${imageFileName(index, ext)}`;
     await PublicLibrary.writeFile({ path: filePath, dataBase64: this.toBase64(bytes) });
   }
@@ -196,12 +219,7 @@ export class AndroidPublicDownloadStore implements DownloadStore {
     options?: DownloadStoreLookupOptions,
   ): Promise<number> {
     const libDir = await ensureLibraryDir();
-    let folder = await this.resolveFolder(galleryId, options);
-    if (!folder) {
-      folder = String(galleryId);
-      await PublicLibrary.mkdir({ path: `${libDir}/${folder}` });
-      this.folderCache.set(galleryId, folder);
-    }
+    const folder = await this.resolveOrCreateFolder(libDir, galleryId, options);
     const to = `${libDir}/${folder}/${imageFileName(index, ext)}`;
     await PublicLibrary.copy({ from: srcPath, to });
     const { size } = await PublicLibrary.stat({ path: to });
@@ -310,14 +328,16 @@ export class AndroidPublicDownloadStore implements DownloadStore {
     const libDir = await resolveLibraryDir();
     try {
       const { files } = await PublicLibrary.readdir({ path: libDir });
-      const ids: number[] = [];
+      const ids = new Set<number>();
       for (const entry of files) {
         const name = entry.name;
         if (name === '.nomedia') continue;
-        const id = parseInt(name, 10);
-        if (!isNaN(id)) ids.push(id);
+        const match = /^(\d+)(?:\s+.*)?$/.exec(name);
+        if (!match) continue;
+        const id = Number(match[1]);
+        if (Number.isSafeInteger(id) && id > 0) ids.add(id);
       }
-      return ids;
+      return [...ids];
     } catch {
       return [];
     }

@@ -126,6 +126,12 @@ export function MobileSearchPage() {
     [updateValue],
   );
 
+  const handleClear = useCallback(() => {
+    clear();
+    clearSuggestions();
+    setCommitted(false);
+  }, [clear, clearSuggestions]);
+
   const doSubmit = useCallback(() => {
     const fullQuery = value.trim();
     if (!fullQuery) return;
@@ -245,7 +251,7 @@ export function MobileSearchPage() {
             value={value}
             onChange={handleUpdateValue}
             onKeyDown={handleKeyDown}
-            onClear={clear}
+            onClear={handleClear}
             placeholder={t('search.placeholder')}
             inputRef={inputRef}
           />

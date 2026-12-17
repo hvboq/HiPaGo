@@ -78,6 +78,23 @@ describe('apiClient.fetchUrl', () => {
     expect(response.headers.get('Content-Range')).toBe('bytes 0-399/8000');
   });
 
+  it('aborts an in-flight Capacitor native bypass fetch when options.signal aborts', async () => {
+    vi.stubGlobal('window', {
+      Capacitor: { isNativePlatform: () => true, getPlatform: () => 'ios' },
+    });
+    bypassFetchMock.mockImplementation(() => new Promise(() => {}));
+
+    const controller = new AbortController();
+    const pending = apiClient.fetchUrl('https://aa.gold-usergeneratedcontent.net/stalled', {
+      signal: controller.signal,
+    });
+    // Allow acquire + dynamic import to start Bypass.fetch.
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    controller.abort();
+
+    await expect(pending).rejects.toMatchObject({ name: 'AbortError' });
+  });
+
   it('should throw ApiError on non-ok response', async () => {
     const mockResponse = new Response('not found', { status: 404, statusText: 'Not Found' });
     Object.defineProperty(mockResponse, 'ok', { value: false });
@@ -348,6 +365,34 @@ describe('apiClient.fetchLtnBinaryWithTotal', () => {
 
     expect(result.data.byteLength).toBe(0);
     expect(result.total).toBe(256);
+  });
+
+  it('should return an empty slice when a small full 200 response (<= range length) is returned for page 1+', async () => {
+    // 10 galleries = 40 bytes total; page 1 requests bytes=100-199 (length 100 >= 40).
+    const buffer = new ArrayBuffer(40);
+    const mockResponse = new Response(buffer, { status: 200 });
+    fetchMock.mockResolvedValue(mockResponse);
+
+    const result = await apiClient.fetchLtnBinaryWithTotal('small.nozomi', 'bytes=100-199');
+
+    expect(result.data.byteLength).toBe(0);
+    expect(result.total).toBe(40);
+  });
+
+  it('should slice the tail of a small full 200 response when Range starts mid-file with byteLength <= range length', async () => {
+    // 15 galleries = 60 bytes total; range requests bytes=40-119 (length 80 >= 60).
+    const buffer = new ArrayBuffer(60);
+    const view = new Uint8Array(buffer);
+    for (let i = 0; i < view.length; i++) view[i] = i;
+    const mockResponse = new Response(buffer, { status: 200 });
+    fetchMock.mockResolvedValue(mockResponse);
+
+    const result = await apiClient.fetchLtnBinaryWithTotal('small.nozomi', 'bytes=40-119');
+
+    expect(result.data.byteLength).toBe(20);
+    expect(new Uint8Array(result.data)[0]).toBe(40);
+    expect(new Uint8Array(result.data)[19]).toBe(59);
+    expect(result.total).toBe(60);
   });
 
   it('should not slice a 206 response that includes Content-Range', async () => {
