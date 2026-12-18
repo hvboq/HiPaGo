@@ -15,6 +15,10 @@ interface TagRow {
 
 type SearchDb = Awaited<ReturnType<typeof ensureDb>>;
 
+function escapeLikePattern(value: string): string {
+  return value.replace(/[\\%_]/g, '\\$&');
+}
+
 async function loadLocalCountMap(
   db: SearchDb,
   rows: readonly TagRow[],
@@ -139,19 +143,19 @@ export async function searchLocalTags(
     return prioritizeSuggestions(suggestions, favoriteTags).slice(0, limit);
   }
 
-  const prefix = trimmed + '%';
+  const prefix = escapeLikePattern(trimmed) + '%';
 
   // Primary path: name prefix
   let primaryResults: TagRow[];
   if (tagTypeFilter !== undefined) {
     const typeByte = TAG_TYPE_TO_BYTE[tagTypeFilter];
     primaryResults = await db.query<TagRow>(
-      'SELECT tagId, type, name, count FROM tag WHERE name LIKE ? AND type = ?',
+      "SELECT tagId, type, name, count FROM tag WHERE name LIKE ? ESCAPE '\\' AND type = ?",
       [prefix, typeByte],
     );
   } else {
     primaryResults = await db.query<TagRow>(
-      'SELECT tagId, type, name, count FROM tag WHERE name LIKE ?',
+      "SELECT tagId, type, name, count FROM tag WHERE name LIKE ? ESCAPE '\\'",
       [prefix],
     );
   }
@@ -236,10 +240,11 @@ export async function searchLocalGalleryIdsByTag(
 
 export async function searchLocalGalleryIdsByTitle(titleQuery: string): Promise<number[]> {
   const db = await ensureDb();
-  const q = '%' + titleQuery.toLowerCase() + '%';
-  const rows = await db.query<{ id: number }>('SELECT id FROM gallery WHERE LOWER(title) LIKE ?', [
-    q,
-  ]);
+  const q = '%' + escapeLikePattern(titleQuery.toLowerCase()) + '%';
+  const rows = await db.query<{ id: number }>(
+    "SELECT id FROM gallery WHERE LOWER(title) LIKE ? ESCAPE '\\'",
+    [q],
+  );
   return rows.map((r) => r.id).sort((a, b) => b - a);
 }
 
@@ -285,7 +290,7 @@ export async function filterHistoryByTags(
   const tagIds = await resolveFilterTagIds(db, tags);
   if (tagIds === null) return [];
 
-  const titleLike = titleQuery ? '%' + titleQuery.toLowerCase() + '%' : null;
+  const titleLike = titleQuery ? '%' + escapeLikePattern(titleQuery.toLowerCase()) + '%' : null;
 
   if (tagIds.length > 0 && titleLike) {
     const placeholders = tagIds.map(() => '?').join(',');
@@ -295,7 +300,7 @@ export async function filterHistoryByTags(
        JOIN gallery_tag gt ON gt.id = h.galleryId
        JOIN gallery g ON g.id = h.galleryId
        WHERE gt.tagId IN (${placeholders})
-         AND LOWER(g.title) LIKE ?
+         AND LOWER(g.title) LIKE ? ESCAPE '\\'
        GROUP BY h.galleryId
        HAVING COUNT(DISTINCT gt.tagId) = ?
        ORDER BY h.viewedAt DESC`,
@@ -324,7 +329,7 @@ export async function filterHistoryByTags(
     `SELECT h.galleryId
      FROM history h
      JOIN gallery g ON g.id = h.galleryId
-     WHERE LOWER(g.title) LIKE ?
+     WHERE LOWER(g.title) LIKE ? ESCAPE '\\'
      ORDER BY h.viewedAt DESC`,
     [titleLike],
   );
@@ -349,7 +354,7 @@ export async function filterFavoritesByTags(
   const tagIds = await resolveFilterTagIds(db, tags);
   if (tagIds === null) return [];
 
-  const titleLike = titleQuery ? '%' + titleQuery.toLowerCase() + '%' : null;
+  const titleLike = titleQuery ? '%' + escapeLikePattern(titleQuery.toLowerCase()) + '%' : null;
 
   if (tagIds.length > 0 && titleLike) {
     const placeholders = tagIds.map(() => '?').join(',');
@@ -359,7 +364,7 @@ export async function filterFavoritesByTags(
        JOIN gallery_tag gt ON gt.id = f.galleryId
        JOIN gallery g ON g.id = f.galleryId
        WHERE gt.tagId IN (${placeholders})
-         AND LOWER(g.title) LIKE ?
+         AND LOWER(g.title) LIKE ? ESCAPE '\\'
        GROUP BY f.galleryId
        HAVING COUNT(DISTINCT gt.tagId) = ?
        ORDER BY f.addedAt DESC`,
@@ -388,7 +393,7 @@ export async function filterFavoritesByTags(
     `SELECT f.galleryId
      FROM favorites f
      JOIN gallery g ON g.id = f.galleryId
-     WHERE LOWER(g.title) LIKE ?
+     WHERE LOWER(g.title) LIKE ? ESCAPE '\\'
      ORDER BY f.addedAt DESC`,
     [titleLike],
   );

@@ -87,8 +87,8 @@ vi.mock('@/lib/api/client', () => ({
 }));
 
 vi.mock('@/lib/utils/image-url', () => ({
-  getThumbnailUrl: (file: { name: string }, size?: string) =>
-    `https://cdn.test/${size || 'small'}/${file.name}`,
+  getThumbnailUrl: (file: { name: string; hash?: string }, size?: string) =>
+    file.hash ? `https://cdn.test/${size || 'small'}/${file.name}` : '',
 }));
 
 vi.mock('@/lib/api/url-resolver', () => ({
@@ -299,5 +299,25 @@ describe('GalleryDetail', () => {
 
     const { container } = render(<GalleryDetail id={123} />);
     expect(container.textContent).not.toContain('10 / 10');
+  });
+
+  it('does not mount broken img elements when offline fallback files have empty hashes', () => {
+    const offlineFiles: GalleryFile[] = Array.from({ length: 3 }, () => ({
+      width: 0,
+      height: 0,
+      haswebp: 0,
+      hasavif: 1,
+      hasavifsmalltn: 0,
+      name: '',
+      hash: '',
+    }));
+    mockDetail(offlineFiles, {
+      ...mockBlock,
+      type: GalleryBlockType.NOT_DETAILED,
+      thumbnail: '',
+    });
+
+    const { container } = render(<GalleryDetail id={123} />);
+    expect(container.querySelectorAll('img')).toHaveLength(0);
   });
 });

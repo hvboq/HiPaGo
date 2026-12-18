@@ -616,6 +616,111 @@ describe('WebDownloadStore backend selection', () => {
 
     await expect(WebDownloadStore.create()).rejects.toBe(opfsError);
   });
+
+  it('rejects IdbStore.putImage when the IndexedDB transaction aborts after req.onsuccess', async () => {
+    const abortError = new DOMException('Quota exceeded', 'QuotaExceededError');
+    const idb = {
+      objectStoreNames: { contains: () => true },
+      transaction: vi.fn((_name: string, mode: IDBTransactionMode) => {
+        if (mode === 'readonly') {
+          const tx = new FakeIdbTransaction(new Map());
+          return tx as unknown as IDBTransaction;
+        }
+        const tx = {
+          error: abortError as DOMException | null,
+          oncomplete: null as ((event: Event) => unknown) | null,
+          onerror: null as ((event: Event) => unknown) | null,
+          onabort: null as ((event: Event) => unknown) | null,
+          objectStore: () => ({
+            put: () => {
+              const req = new FakeIdbRequest<IDBValidKey>();
+              queueMicrotask(() => {
+                req.onsuccess?.(new Event('success'));
+                queueMicrotask(() => {
+                  tx.onabort?.(new Event('abort'));
+                });
+              });
+              return req;
+            },
+          }),
+        };
+        return tx as unknown as IDBTransaction;
+      }),
+    };
+    const fakeFactory = {
+      open: () => {
+        const req = new FakeIdbRequest<IDBDatabase>();
+        queueMicrotask(() => {
+          req.result = idb as unknown as IDBDatabase;
+          req.onsuccess?.(new Event('success'));
+        });
+        return req;
+      },
+    };
+    vi.stubGlobal('indexedDB', fakeFactory as unknown as IDBFactory);
+    vi.stubGlobal('navigator', {});
+    const { WebDownloadStore } = await import('../adapters/web');
+    const store = await WebDownloadStore.create();
+
+    await expect(store.putImage(1, 0, makeBytes(8), 'webp')).rejects.toBe(abortError);
+  });
+
+  it('rejects IdbStore.deleteGallery when the IndexedDB transaction aborts instead of hanging', async () => {
+    const abortError = new DOMException('Transaction aborted', 'AbortError');
+    const idb = {
+      objectStoreNames: { contains: () => true },
+      transaction: vi.fn((_name: string, mode: IDBTransactionMode) => {
+        if (mode === 'readonly') {
+          const tx = new FakeIdbTransaction(new Map());
+          return tx as unknown as IDBTransaction;
+        }
+        const tx = {
+          error: abortError as DOMException | null,
+          oncomplete: null as ((event: Event) => unknown) | null,
+          onerror: null as ((event: Event) => unknown) | null,
+          onabort: null as ((event: Event) => unknown) | null,
+          objectStore: () => ({
+            getAllKeys: () => {
+              const req = new FakeIdbRequest<IDBValidKey[]>();
+              queueMicrotask(() => {
+                req.result = ['1/0001.webp'];
+                req.onsuccess?.(new Event('success'));
+                queueMicrotask(() => {
+                  tx.onabort?.(new Event('abort'));
+                });
+              });
+              return req;
+            },
+            delete: vi.fn(),
+          }),
+        };
+        return tx as unknown as IDBTransaction;
+      }),
+    };
+    const fakeFactory = {
+      open: () => {
+        const req = new FakeIdbRequest<IDBDatabase>();
+        queueMicrotask(() => {
+          req.result = idb as unknown as IDBDatabase;
+          req.onsuccess?.(new Event('success'));
+        });
+        return req;
+      },
+    };
+    vi.stubGlobal('indexedDB', fakeFactory as unknown as IDBFactory);
+    vi.stubGlobal('navigator', {});
+    const { WebDownloadStore } = await import('../adapters/web');
+    const store = await WebDownloadStore.create();
+
+    const outcome = await Promise.race([
+      store.deleteGallery(1).then(
+        () => 'resolved',
+        (err) => err,
+      ),
+      new Promise((r) => setTimeout(() => r('timed-out'), 200)),
+    ]);
+    expect(outcome).toBe(abortError);
+  });
 });
 
 // ── Filename helpers unit tests ────────────────────────────────────────────

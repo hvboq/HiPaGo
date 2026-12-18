@@ -56,8 +56,11 @@ vi.mock('@/features/gallery-list/components/GalleryCard', () => ({
   GalleryCardById: ({ id }: { id: number }) => <div data-testid={`card-${id}`} />,
 }));
 
+const capturedNavRef: { current: Record<string, unknown> | null } = { current: null };
+
 vi.mock('@/shared/components/FloatingPageNav', () => ({
-  FloatingPageNav: React.forwardRef(function MockNav(_props: unknown, ref: React.Ref<unknown>) {
+  FloatingPageNav: React.forwardRef(function MockNav(props: Record<string, unknown>, ref: React.Ref<unknown>) {
+    React.useEffect(() => { capturedNavRef.current = props; });
     React.useImperativeHandle(ref, () => ({ suppress: vi.fn() }));
     return <div data-testid="floating-nav" />;
   }),
@@ -277,5 +280,38 @@ describe('SearchResults — VirtualGalleryGrid integration', () => {
       (p) => p.textContent === 'search.sortUnavailable',
     );
     expect(msg).toBeUndefined();
+  });
+
+  it('resets viewingPage and syncs sort when navigating to a new /search query or sort param', async () => {
+    const { act } = await import('@testing-library/react');
+    mockQuery = 'artist:alpha';
+    mockSortParam = null;
+    window.history.replaceState(null, '', '/search?q=artist%3Aalpha');
+
+    vi.resetModules();
+    const { SearchResults } = await import('../SearchResults');
+    const { container, rerender } = render(<SearchResults />);
+
+    // User jumps to page 12 on the first query.
+    act(() => {
+      (capturedNavRef.current?.onViewingPageChange as (p: number) => void)(12);
+    });
+    expect(capturedNavRef.current?.viewingPage).toBe(12);
+
+    // Navigate to a new search query with a URL sort parameter.
+    mockQuery = 'artist:beta';
+    mockSortParam = 'popular_week';
+    window.history.replaceState(null, '', '/search?q=artist%3Abeta&sort=popular_week');
+    replaceStateSpy.mockClear();
+
+    rerender(<SearchResults />);
+
+    expect(capturedNavRef.current?.viewingPage).toBe(1);
+    const selector = container.querySelector('[data-testid="sort-selector"]');
+    expect(selector?.getAttribute('data-sort')).toBe('popular_week');
+    const lastUrl = replaceStateSpy.mock.calls.at(-1)?.[2] as string | undefined;
+    if (lastUrl) {
+      expect(lastUrl).toContain('sort=popular_week');
+    }
   });
 });

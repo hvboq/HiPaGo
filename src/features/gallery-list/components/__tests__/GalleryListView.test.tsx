@@ -213,4 +213,40 @@ describe('GalleryListView URL state and native scroll restoration', () => {
 
     scrollToSpy.mockRestore();
   });
+
+  it('resets cachedTotalPages when defaultFilterQuery changes so filtered lists do not keep unfiltered page counts', async () => {
+    vi.resetModules();
+    const { useSettingsStore } = await import('@/lib/store/settings');
+    const { useVirtualGallery } = await import('../../hooks/useVirtualGallery');
+    const { GalleryListView } = await import('../GalleryListView');
+
+    useSettingsStore.setState({ language: 'all', defaultFilterQuery: '' });
+    vi.mocked(useVirtualGallery).mockReturnValue({
+      totalLength: 5000,
+      requestPage: mockRequestPage,
+      getItemId: () => null,
+      isInitialLoading: false,
+      error: null,
+    });
+
+    const { rerender } = render(<GalleryListView />);
+    expect(navPropsRef.current.totalItems).toBe(5000);
+
+    // User applies a default filter returning only 10 items (1 page).
+    vi.mocked(useVirtualGallery).mockReturnValue({
+      totalLength: 10,
+      requestPage: mockRequestPage,
+      getItemId: () => null,
+      isInitialLoading: false,
+      error: null,
+    });
+    await act(async () => {
+      useSettingsStore.setState({ defaultFilterQuery: 'artist:foo' });
+      rerender(<GalleryListView />);
+    });
+
+    // FloatingPageNav must show 1 page (25 items ceiling), NOT the stale 5000 items (200 pages).
+    expect(navPropsRef.current.totalItems).toBe(25);
+    useSettingsStore.setState({ defaultFilterQuery: '' });
+  });
 });

@@ -36,6 +36,7 @@ export function GalleryListView() {
   const { totalLength, requestPage, getItemId, isInitialLoading, error } = useVirtualGallery(sort);
 
   const language = useSettingsStore((s) => s.language);
+  const defaultFilterQuery = useSettingsStore((s) => s.defaultFilterQuery).trim();
 
   const t = useT();
 
@@ -51,15 +52,22 @@ export function GalleryListView() {
   const [cachedTotalPages, setCachedTotalPages] = useState(0);
   const [prevSortForCache, setPrevSortForCache] = useState(sort);
   const [prevLanguageForCache, setPrevLanguageForCache] = useState(language);
-  if (sort !== prevSortForCache || language !== prevLanguageForCache) {
+  const [prevDefaultFilterForCache, setPrevDefaultFilterForCache] = useState(defaultFilterQuery);
+  if (
+    sort !== prevSortForCache ||
+    language !== prevLanguageForCache ||
+    defaultFilterQuery !== prevDefaultFilterForCache
+  ) {
     setPrevSortForCache(sort);
     setPrevLanguageForCache(language);
+    setPrevDefaultFilterForCache(defaultFilterQuery);
     setCachedTotalPages(0);
   }
-  if (totalPages > cachedTotalPages) {
+  if (defaultFilterQuery.length === 0 && totalPages > cachedTotalPages) {
     setCachedTotalPages(totalPages);
   }
-  const displayTotalPages = cachedTotalPages || totalPages;
+  const displayTotalPages =
+    defaultFilterQuery.length > 0 ? totalPages : (cachedTotalPages || totalPages);
 
   const handleJumpToPage = useCallback((page: number) => {
     setViewingPage(page);

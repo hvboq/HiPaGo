@@ -443,8 +443,24 @@ export function PageReader({
     el.releasePointerCapture?.(e.pointerId);
     if (d.moved && width) {
       suppressClickRef.current = true;
-      programmaticRef.current = true;
-      animateScrollTo(el, Math.round(el.scrollLeft / width) * width);
+      const targetSlide = Math.min(
+        Math.max(0, Math.round(el.scrollLeft / width)),
+        Math.max(0, slideCount - 1),
+      );
+      const currentSlide = Math.floor(currentPageRef.current / step);
+      if (targetSlide !== currentSlide && images.length > 0) {
+        const targetPage = Math.min(targetSlide * step, images.length - 1);
+        onPageChangeRef.current(targetPage);
+      } else {
+        programmaticRef.current = true;
+        clearTimeout(programmaticTimerRef.current);
+        animateScrollTo(el, targetSlide * width);
+        programmaticTimerRef.current = setTimeout(() => {
+          const node = scrollerRef.current;
+          if (node) node.style.scrollSnapType = 'x mandatory';
+          programmaticRef.current = false;
+        }, 600);
+      }
     }
   };
 

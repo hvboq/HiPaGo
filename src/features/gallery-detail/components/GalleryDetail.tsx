@@ -141,7 +141,7 @@ export function GalleryDetail({ id }: { id: number }) {
   }, [id]);
   // High-res hero variant: derived from the first file as soon as
   // useGalleryDetail resolves. Stable thereafter (files[0] is set once).
-  const bigThumbnail = files.length > 0 ? getThumbnailUrl(files[0], 'big') : null;
+  const bigThumbnail = files.length > 0 ? getThumbnailUrl(files[0], 'big') || null : null;
 
   // The hero is two stacked layers (see render): the cached/clicked thumbnail
   // painted instantly underneath, and the big variant layered on top that only
@@ -466,27 +466,34 @@ export function GalleryDetail({ id }: { id: number }) {
             {t('detail.content')} ({files.length})
           </h2>
           <div className="grid grid-cols-3 gap-2 sm:grid-cols-5 sm:gap-2 md:grid-cols-6 lg:grid-cols-8 xl:grid-cols-10">
-            {files.slice(0, renderedCount).map((file, idx) => (
-              <Link
-                key={idx}
-                href={readerHref(id, idx + 1)}
-                className="group relative overflow-hidden rounded-2xl border border-zinc-200 bg-zinc-100 shadow-sm sm:rounded-lg sm:shadow-none dark:border-zinc-800 dark:bg-zinc-900"
-              >
-                <div className="aspect-[3/4] overflow-hidden">
-                  <AbortableImage
-                    src={getThumbnailUrl(file)}
-                    alt={`Page ${idx + 1}`}
-                    className="h-full w-full object-cover transition-transform group-hover:scale-105"
-                    loading="lazy"
-                  />
-                </div>
-                {/* Page-number badge is always visible on touch devices
-                    (no hover state) and fades in on hover on desktop. */}
-                <span className="absolute right-1 top-1 rounded bg-black/60 px-1.5 py-0.5 text-[10px] tabular-nums text-white opacity-100 backdrop-blur-sm transition-opacity md:opacity-0 md:group-hover:opacity-100">
-                  {idx + 1}
-                </span>
-              </Link>
-            ))}
+            {files.slice(0, renderedCount).map((file, idx) => {
+              const thumbUrl = getThumbnailUrl(file);
+              return (
+                <Link
+                  key={idx}
+                  href={readerHref(id, idx + 1)}
+                  className="group relative overflow-hidden rounded-2xl border border-zinc-200 bg-zinc-100 shadow-sm sm:rounded-lg sm:shadow-none dark:border-zinc-800 dark:bg-zinc-900"
+                >
+                  <div className="aspect-[3/4] overflow-hidden">
+                    {thumbUrl ? (
+                      <AbortableImage
+                        src={thumbUrl}
+                        alt={`Page ${idx + 1}`}
+                        className="h-full w-full object-cover transition-transform group-hover:scale-105"
+                        loading="lazy"
+                      />
+                    ) : (
+                      <div className="h-full w-full bg-zinc-200 dark:bg-zinc-800" />
+                    )}
+                  </div>
+                  {/* Page-number badge is always visible on touch devices
+                      (no hover state) and fades in on hover on desktop. */}
+                  <span className="absolute right-1 top-1 rounded bg-black/60 px-1.5 py-0.5 text-[10px] tabular-nums text-white opacity-100 backdrop-blur-sm transition-opacity md:opacity-0 md:group-hover:opacity-100">
+                    {idx + 1}
+                  </span>
+                </Link>
+              );
+            })}
             {renderedCount < files.length && (
               <div ref={sentinelRef} className="col-span-full flex justify-center py-4">
                 <span className="text-sm text-zinc-400">

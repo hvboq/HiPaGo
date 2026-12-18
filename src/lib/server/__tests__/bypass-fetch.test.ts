@@ -166,6 +166,71 @@ describe('bypassFetch', () => {
       const text = await resp.text();
       expect(text).toBe('Hello');
     });
+
+    it('rejects promptly with AbortError when signal aborts after cached napi call starts', async () => {
+      const { bypassFetch: napiStreamFetch } = await import('@hipago/bypass-napi');
+      // First call caches the native module.
+      vi.mocked(napiStreamFetch).mockResolvedValueOnce(mockStreamResponse([], 200));
+      await bypassFetch('https://hitomi.la/');
+
+      // Second call hangs inside native.bypassFetch.
+      vi.mocked(napiStreamFetch).mockImplementationOnce(() => new Promise(() => {}));
+
+      const controller = new AbortController();
+      const fetchPromise = bypassFetch('https://hitomi.la/', { signal: controller.signal });
+      await new Promise((r) => setTimeout(r, 10));
+      controller.abort();
+
+      const outcome = await Promise.race([
+        fetchPromise.then(
+          () => 'resolved',
+          (err) => err,
+        ),
+        new Promise((r) => setTimeout(() => r('timed-out'), 200)),
+      ]);
+      expect(outcome).not.toBe('timed-out');
+      expect((outcome as { name?: string })?.name).toBe('AbortError');
+      expect(String(outcome)).toMatch(/abort/i);
+    });
+
+    it('errors the ReadableStream instead of silently truncating when signal aborts mid-stream', async () => {
+      const { bypassFetch: napiStreamFetch } = await import('@hipago/bypass-napi');
+      const controller = new AbortController();
+      let readCount = 0;
+      vi.mocked(napiStreamFetch).mockResolvedValueOnce({
+        status: 200,
+        headers: { 'content-type': 'text/plain' },
+        read: vi.fn(async () => {
+          readCount++;
+          if (readCount === 1) return new Uint8Array([72, 101]) as unknown as Buffer; // "He"
+          controller.abort();
+          return new Uint8Array([108, 108, 111]) as unknown as Buffer;
+        }),
+      });
+
+      const resp = await bypassFetch('https://hitomi.la/', { signal: controller.signal });
+      await expect(resp.text()).rejects.toThrow(/abort/i);
+    });
+
+    it('returns a valid null-body Response for 304 and 204 statuses (streaming and buffered)', async () => {
+      const { bypassFetch: napiStreamFetch } = await import('@hipago/bypass-napi');
+      vi.mocked(napiStreamFetch).mockResolvedValueOnce(
+        mockStreamResponse([], 304, { etag: '"abc"' }),
+      );
+      const r304 = await bypassFetch('https://hitomi.la/');
+      expect(r304.status).toBe(304);
+      expect(r304.body).toBeNull();
+      expect(r304.headers.get('etag')).toBe('"abc"');
+
+      vi.mocked(napiStreamFetch).mockResolvedValueOnce({
+        status: 204,
+        headers: {},
+        body: Buffer.alloc(0),
+      } as unknown as StreamResponse);
+      const r204 = await bypassFetch('https://hitomi.la/');
+      expect(r204.status).toBe(204);
+      expect(r204.body).toBeNull();
+    });
   });
 
   describe('napi module caching', () => {

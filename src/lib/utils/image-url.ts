@@ -149,6 +149,7 @@ export function getThumbnailUrl(
   size: 'small' | 'big' = 'small',
 ): string {
   const hash = image.hash;
+  if (!hash) return '';
   const hashPath = `${hash.slice(-1)}/${hash.slice(-3, -1)}/${hash}`;
 
   // hitomi.la always rewrites smalltn → avifsmalltn via rewrite_tn_paths,

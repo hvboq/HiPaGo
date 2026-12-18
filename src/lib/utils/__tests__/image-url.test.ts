@@ -364,6 +364,12 @@ describe('getThumbnailUrl edge cases', () => {
     const url = getThumbnailUrl(file);
     expect(url).toContain('.jpg');
   });
+
+  it('returns empty string when file hash is empty (e.g. offline download fallback)', () => {
+    const file = makeFile({ hasavifsmalltn: 0, hasavif: 1, haswebp: 0, name: '', hash: '' });
+    expect(getThumbnailUrl(file, 'small')).toBe('');
+    expect(getThumbnailUrl(file, 'big')).toBe('');
+  });
 });
 
 describe('galleryImageToFile', () => {

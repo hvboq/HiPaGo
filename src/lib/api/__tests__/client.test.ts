@@ -104,6 +104,45 @@ describe('apiClient.fetchUrl', () => {
     await expect(apiClient.fetchUrl('https://example.com/missing')).rejects.toThrow('HTTP 404: Not Found');
   });
 
+  it('preserves Retry-After header on ApiError for 429 responses', async () => {
+    const mockResponse = new Response('rate limited', {
+      status: 429,
+      statusText: 'Too Many Requests',
+      headers: { 'Retry-After': '12' },
+    });
+    fetchMock.mockResolvedValueOnce(mockResponse);
+
+    await expect(apiClient.fetchUrl('https://example.com/limited')).rejects.toMatchObject({
+      name: 'ApiError',
+      status: 429,
+      retryAfter: '12',
+    });
+  });
+
+  it('handles null-body statuses (204/304) from Capacitor native bypass without throwing TypeError', async () => {
+    vi.stubGlobal('window', {
+      Capacitor: { isNativePlatform: () => true, getPlatform: () => 'ios' },
+    });
+    bypassFetchMock.mockResolvedValueOnce({
+      status: 204,
+      headers: {},
+      body: [],
+    });
+
+    const resp = await apiClient.fetchUrl('https://aa.gold-usergeneratedcontent.net/empty');
+    expect(resp.status).toBe(204);
+    expect(resp.body).toBeNull();
+
+    bypassFetchMock.mockResolvedValueOnce({
+      status: 304,
+      headers: {},
+      body: [],
+    });
+    await expect(
+      apiClient.fetchUrl('https://aa.gold-usergeneratedcontent.net/not-modified'),
+    ).rejects.toBeInstanceOf(ApiError);
+  });
+
   it('should NOT throw on 206 status (partial content)', async () => {
     const mockResponse = new Response('partial', { status: 206, statusText: 'Partial Content' });
     Object.defineProperty(mockResponse, 'ok', { value: false });

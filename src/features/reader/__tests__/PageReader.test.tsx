@@ -695,4 +695,26 @@ describe('PageReader open-at-page positioning', () => {
     const slide = container.querySelector('[data-slide-index]') as HTMLElement;
     expect(slide.style.width).toBe('400px');
   });
+
+  it('notifies onPageChange when a desktop mouse drag crosses half a page before scroll rAF fires', async () => {
+    const { scroller, onPageChange } = await mountAt(0);
+    onPageChange.mockClear();
+
+    const down = new MouseEvent('pointerdown', { bubbles: true, cancelable: true, clientX: 350, button: 0 });
+    Object.defineProperties(down, { pointerId: { value: 1 }, pointerType: { value: 'mouse' } });
+    const move = new MouseEvent('pointermove', { bubbles: true, cancelable: true, clientX: 50 });
+    Object.defineProperties(move, { pointerId: { value: 1 }, pointerType: { value: 'mouse' } });
+    const up = new MouseEvent('pointerup', { bubbles: true, cancelable: true, clientX: 50 });
+    Object.defineProperties(up, { pointerId: { value: 1 }, pointerType: { value: 'mouse' } });
+
+    await act(async () => {
+      scroller.dispatchEvent(down);
+      scroller.dispatchEvent(move);
+      // Release immediately (before scroll rAF fires): scrollLeft is 300 on a 400px slide -> page 1.
+      scroller.dispatchEvent(up);
+      await Promise.resolve();
+    });
+
+    expect(onPageChange).toHaveBeenCalledWith(1);
+  });
 });

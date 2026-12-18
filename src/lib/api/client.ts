@@ -4,10 +4,13 @@ import { parseGgJs } from '@/lib/utils/image-url';
 import { resolveLtnUrl, getNativeHeaders } from './url-resolver';
 import { isTauri, isCapacitor } from '@/lib/utils/platform';
 
+const NULL_BODY_STATUSES = new Set([204, 205, 304]);
+
 class ApiError extends Error {
   constructor(
     public status: number,
     message: string,
+    public retryAfter: string | null = null,
   ) {
     super(message);
     this.name = 'ApiError';
@@ -143,7 +146,9 @@ class ApiClient {
           }),
           signal,
         )) as { status: number; headers: Record<string, string>; body: string };
-        const bodyBytes = Uint8Array.from(atob(resp.body), c => c.charCodeAt(0));
+        const bodyBytes = NULL_BODY_STATUSES.has(resp.status)
+          ? null
+          : Uint8Array.from(atob(resp.body), c => c.charCodeAt(0));
         response = new Response(bodyBytes, {
           status: resp.status,
           headers: new Headers(resp.headers),
@@ -155,7 +160,7 @@ class ApiClient {
         const { Bypass } = await import('@/lib/plugins/bypass');
         if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
         const resp = await raceWithAbort(Bypass.fetch({ url, headers }), signal);
-        const bodyBytes = new Uint8Array(resp.body);
+        const bodyBytes = NULL_BODY_STATUSES.has(resp.status) ? null : new Uint8Array(resp.body);
         response = new Response(bodyBytes, {
           status: resp.status,
           headers: new Headers(resp.headers),
@@ -180,6 +185,7 @@ class ApiClient {
         throw new ApiError(
           response.status,
           `HTTP ${response.status}: ${response.statusText}`,
+          response.headers.get('retry-after'),
         );
       }
       return response;

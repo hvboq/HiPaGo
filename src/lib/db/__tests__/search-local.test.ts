@@ -870,4 +870,63 @@ describe('filterFavoritesByTags and filterHistoryByTags', () => {
     expect(await filterFavoritesByTags(dupes)).toEqual([501]);
     expect(await filterHistoryByTags(dupes)).toEqual([501]);
   });
+
+  it('treats SQLite LIKE wildcards (% and _) literally in tag and title queries', async () => {
+    const db = getDb();
+    await db.execute('INSERT INTO tag (type, name, count) VALUES (?, ?, ?)', [
+      TAG_TYPE_TO_BYTE[TagType.TAG],
+      '100% pure',
+      10,
+    ]);
+    await db.execute('INSERT INTO tag (type, name, count) VALUES (?, ?, ?)', [
+      TAG_TYPE_TO_BYTE[TagType.TAG],
+      '1000 years',
+      20,
+    ]);
+    await db.execute('INSERT INTO tag (type, name, count) VALUES (?, ?, ?)', [
+      TAG_TYPE_TO_BYTE[TagType.TAG],
+      'a_b',
+      15,
+    ]);
+    await db.execute('INSERT INTO tag (type, name, count) VALUES (?, ?, ?)', [
+      TAG_TYPE_TO_BYTE[TagType.TAG],
+      'axb',
+      25,
+    ]);
+
+    const pctTags = await searchLocalTags('100%');
+    expect(pctTags.map((r) => r.tag)).toEqual(['100% pure']);
+
+    const underscoreTags = await searchLocalTags('a_b');
+    expect(underscoreTags.map((r) => r.tag)).toEqual(['a_b']);
+
+    await db.execute(
+      'INSERT INTO gallery (id, type, title, date, thumbnail, url, updatedAt) VALUES (?, ?, ?, ?, ?, ?, ?)',
+      [601, 1, '100% Real Story', '2024-01-01', '', '', ''],
+    );
+    await db.execute(
+      'INSERT INTO gallery (id, type, title, date, thumbnail, url, updatedAt) VALUES (?, ?, ?, ?, ?, ?, ?)',
+      [602, 1, '1000 Nights', '2024-01-01', '', '', ''],
+    );
+    await db.execute('INSERT INTO favorites (galleryId, addedAt) VALUES (?, ?)', [
+      601,
+      '2024-01-02T00:00:00.000Z',
+    ]);
+    await db.execute('INSERT INTO favorites (galleryId, addedAt) VALUES (?, ?)', [
+      602,
+      '2024-01-03T00:00:00.000Z',
+    ]);
+    await db.execute(
+      'INSERT INTO history (galleryId, lastPage, totalPages, readerMode, viewedAt) VALUES (?, ?, ?, ?, ?)',
+      [601, 1, 10, 'page', '2024-01-02T00:00:00.000Z'],
+    );
+    await db.execute(
+      'INSERT INTO history (galleryId, lastPage, totalPages, readerMode, viewedAt) VALUES (?, ?, ?, ?, ?)',
+      [602, 1, 10, 'page', '2024-01-03T00:00:00.000Z'],
+    );
+
+    expect(await searchLocalGalleryIdsByTitle('100%')).toEqual([601]);
+    expect(await filterFavoritesByTags([], '100%')).toEqual([601]);
+    expect(await filterHistoryByTags([], '100%')).toEqual([601]);
+  });
 });
