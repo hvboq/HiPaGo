@@ -1,4 +1,11 @@
+overrides:
+  '@capacitor/cli>tar': ^8.0.2
+  minimatch@>=7.0.0 <11.0.8: ^11.0.8
+  rimraf>glob: ^14.0.6
+  semver@>=6.0.0 <6.3.2: ^6.3.2
+  semver@>=7.0.0 <7.8.6: ^7.8.6
+  vite: ^7.3.8
+
 patchedDependencies:
   '@capacitor-community/sqlite@6.0.2': patches/@capacitor-community__sqlite@6.0.2.patch
-overrides:
-  vite: '^7.3.8'
+  '@capacitor/cli@6.2.4': patches/@capacitor__cli@6.2.4.patch
