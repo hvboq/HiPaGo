@@ -110,6 +110,28 @@ describe('useVirtualGallery', () => {
     expect(result.current.getItemId(3)).toBeNull();
   });
 
+  it('updates totalLength down to the exact resolved count when a default filter returns fewer items than cached', async () => {
+    mockDefaultFilterQuery = 'artist:shrinking';
+    sessionStorage.setItem('hipago:listTotalLength:all:date_added:artist:shrinking', '50');
+    getGalleryIdsForQuery.mockResolvedValue([900, 800]);
+
+    const { result } = renderHook(() => useVirtualGallery(), { wrapper: makeWrapper() });
+
+    await waitFor(() => expect(result.current.totalLength).toBe(2));
+    expect(result.current.getItemId(0)).toBe(900);
+    expect(result.current.getItemId(2)).toBeNull();
+  });
+
+  it('updates totalLength to 0 when a default filter resolves with empty results after a non-zero cache', async () => {
+    mockDefaultFilterQuery = 'artist:empty';
+    sessionStorage.setItem('hipago:listTotalLength:all:date_added:artist:empty', '25');
+    getGalleryIdsForQuery.mockResolvedValue([]);
+
+    const { result } = renderHook(() => useVirtualGallery(), { wrapper: makeWrapper() });
+
+    await waitFor(() => expect(result.current.totalLength).toBe(0));
+  });
+
   it('getItemId returns null for index beyond loaded ids', async () => {
     const { result } = renderHook(() => useVirtualGallery(), { wrapper: makeWrapper() });
     await waitFor(() => expect(result.current.totalLength).toBe(300));

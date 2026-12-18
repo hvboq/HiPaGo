@@ -286,4 +286,60 @@ describe('WebAdapter.create IndexedDB loading', () => {
     await expect(adapter.query('SELECT 1')).rejects.toThrow('sqlite step failure');
     expect(free).toHaveBeenCalledOnce();
   });
+
+  it('keeps dirty=true when a write occurs while persist() is in flight', async () => {
+    const readTx = createReadTransaction({});
+    const readIdb = createIdb(readTx);
+
+    let finishFirstWrite!: () => void;
+    const writeTx = {
+      error: null as Error | null,
+      objectStore: vi.fn(() => ({
+        put: vi.fn(() => {
+          finishFirstWrite = () => writeTx.oncomplete?.();
+          return { error: null, onerror: null };
+        }),
+      })),
+      oncomplete: null as (() => void) | null,
+      onerror: null as (() => void) | null,
+      onabort: null as (() => void) | null,
+    };
+    const writeIdb = createIdb(writeTx as unknown as FakeReadTransaction);
+
+    let openCount = 0;
+    installIndexedDbOpen(() => {
+      const targetIdb = openCount++ === 0 ? readIdb.idb : writeIdb.idb;
+      const request: FakeOpenRequest = {
+        result: targetIdb,
+        error: null,
+        onupgradeneeded: null,
+        onsuccess: null,
+        onerror: null,
+      };
+      queueMicrotask(() => request.onsuccess?.());
+      return request as unknown as IDBOpenDBRequest;
+    });
+
+    sqlState.db.prepare.mockReturnValue({
+      bind: vi.fn(),
+      step: vi.fn(),
+      free: vi.fn(),
+    });
+    (sqlState.db as unknown as { getRowsModified: ReturnType<typeof vi.fn> }).getRowsModified =
+      vi.fn(() => 1);
+
+    const adapter = await WebAdapter.create();
+    const firstPersist = adapter.persist();
+    // Wait until IndexedDB put is in flight.
+    await new Promise((r) => setTimeout(r, 10));
+
+    // A new write mutates SQLite while the first persist is still writing to IDB.
+    await adapter.execute('INSERT INTO favorites VALUES (1, "now")');
+    expect(adapter.dirty).toBe(true);
+
+    // First persist finishes — dirty must remain true because the newer write wasn't in snapshot 1.
+    finishFirstWrite();
+    await firstPersist;
+    expect(adapter.dirty).toBe(true);
+  });
 });

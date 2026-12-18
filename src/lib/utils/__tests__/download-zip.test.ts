@@ -33,6 +33,7 @@ vi.mock('@/lib/api/client', () => {
     constructor(
       public status: number,
       message: string,
+      public retryAfter: string | null = null,
     ) {
       super(message);
       this.name = 'ApiError';
@@ -2263,5 +2264,37 @@ describe('exportGalleryZip', () => {
     );
     expect(zipSync).not.toHaveBeenCalled();
     expect(anchorEl.click).not.toHaveBeenCalled();
+  });
+
+  it('honors Retry-After carried by ApiError(429) during downloadGalleryToLibrary retries', async () => {
+    vi.useFakeTimers();
+    try {
+      const { parseRetryAfter } = await import('@/lib/api/tag-fetcher');
+      vi.mocked(parseRetryAfter).mockReturnValueOnce(5000);
+      vi.mocked(createDownloadStore).mockResolvedValue(memStore);
+      vi.mocked(apiClient.fetchUrl)
+        .mockRejectedValueOnce(new ApiError(429, 'HTTP 429: Too Many Requests', '5'))
+        .mockResolvedValueOnce(makeFetchResponse('image/webp'));
+
+      const promise = downloadGalleryToLibrary(
+        429,
+        'Rate Limited',
+        '',
+        [makeFile()],
+        makeGgConfig(),
+        {},
+      );
+
+      // Default backoff is 1000ms; Retry-After=5s must still be waiting at 2000ms.
+      await vi.advanceTimersByTimeAsync(2000);
+      expect(apiClient.fetchUrl).toHaveBeenCalledTimes(1);
+      expect(parseRetryAfter).toHaveBeenCalledWith('5');
+
+      await vi.advanceTimersByTimeAsync(3000);
+      await promise;
+      expect(apiClient.fetchUrl).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

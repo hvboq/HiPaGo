@@ -200,44 +200,50 @@ class IdbStore implements DownloadStore {
     this.db = db;
   }
 
-  private tx(mode: IDBTransactionMode): IDBObjectStore {
-    return this.db.transaction(IDB_STORE, mode).objectStore(IDB_STORE);
-  }
-
   async putImage(galleryId: number, index: number, bytes: Uint8Array, ext: string): Promise<void> {
-    const store = this.tx('readwrite');
+    const tx = this.db.transaction(IDB_STORE, 'readwrite');
+    const store = tx.objectStore(IDB_STORE);
     return new Promise((resolve, reject) => {
       const req = store.put(bytes, idbKey(galleryId, index, ext));
-      req.onsuccess = () => resolve();
-      req.onerror = () => reject(req.error);
+      req.onerror = () => reject(req.error ?? new Error('IndexedDB write failed'));
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error ?? new Error('IndexedDB write transaction failed'));
+      tx.onabort = () => reject(tx.error ?? new Error('IndexedDB write transaction aborted'));
     });
   }
 
   async getImage(galleryId: number, index: number, ext: string): Promise<Uint8Array | null> {
-    const store = this.tx('readonly');
+    const tx = this.db.transaction(IDB_STORE, 'readonly');
+    const store = tx.objectStore(IDB_STORE);
     return new Promise((resolve, reject) => {
       const req = store.get(idbKey(galleryId, index, ext));
       req.onsuccess = () => resolve(req.result ?? null);
-      req.onerror = () => reject(req.error);
+      req.onerror = () => reject(req.error ?? new Error('IndexedDB read failed'));
+      tx.onerror = () => reject(tx.error ?? new Error('IndexedDB read transaction failed'));
+      tx.onabort = () => reject(tx.error ?? new Error('IndexedDB read transaction aborted'));
     });
   }
 
   async imageExists(galleryId: number, index: number, ext: string): Promise<boolean> {
     // IndexedDB cannot report a stored value's size without retrieving it, so
     // read the value and check its byte length (treating empty as missing).
-    const store = this.tx('readonly');
+    const tx = this.db.transaction(IDB_STORE, 'readonly');
+    const store = tx.objectStore(IDB_STORE);
     return new Promise((resolve, reject) => {
       const req = store.get(idbKey(galleryId, index, ext));
       req.onsuccess = () => {
         const val: Uint8Array | undefined = req.result;
         resolve(!!val && val.byteLength > 0);
       };
-      req.onerror = () => reject(req.error);
+      req.onerror = () => reject(req.error ?? new Error('IndexedDB read failed'));
+      tx.onerror = () => reject(tx.error ?? new Error('IndexedDB read transaction failed'));
+      tx.onabort = () => reject(tx.error ?? new Error('IndexedDB read transaction aborted'));
     });
   }
 
   async listGalleries(): Promise<number[]> {
-    const store = this.tx('readonly');
+    const tx = this.db.transaction(IDB_STORE, 'readonly');
+    const store = tx.objectStore(IDB_STORE);
     return new Promise((resolve, reject) => {
       const req = store.getAllKeys();
       req.onsuccess = () => {
@@ -252,7 +258,9 @@ class IdbStore implements DownloadStore {
         }
         resolve([...idSet]);
       };
-      req.onerror = () => reject(req.error);
+      req.onerror = () => reject(req.error ?? new Error('IndexedDB read failed'));
+      tx.onerror = () => reject(tx.error ?? new Error('IndexedDB read transaction failed'));
+      tx.onabort = () => reject(tx.error ?? new Error('IndexedDB read transaction aborted'));
     });
   }
 
@@ -269,9 +277,10 @@ class IdbStore implements DownloadStore {
           if (key.startsWith(prefix)) store.delete(key);
         }
       };
-      req.onerror = () => reject(req.error);
+      req.onerror = () => reject(req.error ?? new Error('IndexedDB delete failed'));
       tx.oncomplete = () => resolve();
-      tx.onerror = () => reject(tx.error);
+      tx.onerror = () => reject(tx.error ?? new Error('IndexedDB delete transaction failed'));
+      tx.onabort = () => reject(tx.error ?? new Error('IndexedDB delete transaction aborted'));
     });
   }
 
@@ -297,10 +306,12 @@ class IdbStore implements DownloadStore {
             total += val ? val.byteLength : 0;
             if (--pending === 0) resolve(total);
           };
-          r.onerror = () => reject(r.error);
+          r.onerror = () => reject(r.error ?? new Error('IndexedDB read failed'));
         }
       };
-      keysReq.onerror = () => reject(keysReq.error);
+      keysReq.onerror = () => reject(keysReq.error ?? new Error('IndexedDB read failed'));
+      tx.onerror = () => reject(tx.error ?? new Error('IndexedDB read transaction failed'));
+      tx.onabort = () => reject(tx.error ?? new Error('IndexedDB read transaction aborted'));
     });
   }
 

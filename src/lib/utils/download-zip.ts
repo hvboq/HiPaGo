@@ -404,6 +404,9 @@ async function fetchWithRetry(url: string, signal?: AbortSignal): Promise<Respon
       // apiClient.fetchUrl throws ApiError for non-ok statuses, so retryable
       // HTTP statuses arrive here rather than through the Response branch above.
       if (err instanceof ApiError && isRetryableStatus(err.status)) {
+        if (err.status === 429) {
+          retryAfterMs = parseRetryAfter(err.retryAfter);
+        }
         lastError = err;
         continue;
       }

@@ -13,6 +13,8 @@ export class WebAdapter implements DbAdapter {
   private db: SqlJsDatabase;
   private saveTimer: ReturnType<typeof setTimeout> | null = null;
   private unloadHandler: (() => void) | null = null;
+  private writeVersion = 0;
+  private persistChain: Promise<void> = Promise.resolve();
   dirty = false;
 
   static async create(): Promise<WebAdapter> {
@@ -109,26 +111,42 @@ export class WebAdapter implements DbAdapter {
   }
 
   /** Debounced save — persists at most once per second. */
-  private scheduleSave(): void {
-    this.dirty = true;
+  private ensureSaveTimer(): void {
     if (this.saveTimer) return;
     this.saveTimer = setTimeout(() => {
       this.saveTimer = null;
       if (this.dirty) {
-        this.dirty = false;
-        this.persist().catch((e) => {
-          this.dirty = true;
-          console.warn('[db] Persist failed:', e);
-        });
+        this.persist()
+          .then(() => {
+            if (this.dirty) this.ensureSaveTimer();
+          })
+          .catch((e) => {
+            this.dirty = true;
+            console.warn('[db] Persist failed:', e);
+          });
       }
     }, 1000);
   }
 
+  private scheduleSave(): void {
+    this.writeVersion++;
+    this.dirty = true;
+    this.ensureSaveTimer();
+  }
+
   /** Save current DB state to IndexedDB. */
   async persist(): Promise<void> {
-    const data = this.db.export();
-    await saveToIndexedDB(data);
-    this.dirty = false;
+    const run = async () => {
+      const version = this.writeVersion;
+      const data = this.db.export();
+      await saveToIndexedDB(data);
+      if (this.writeVersion === version) {
+        this.dirty = false;
+      }
+    };
+    const next = this.persistChain.then(run, run);
+    this.persistChain = next.catch(() => {});
+    return next;
   }
 }
 

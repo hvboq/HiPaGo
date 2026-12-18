@@ -48,12 +48,38 @@ export function SearchResults() {
   const defaultFilterQuery = useSettingsStore((s) => s.defaultFilterQuery);
   const t = useT();
 
-  const [sort, setSort] = useState<SortOrder>(() => {
-    const s = searchParams.get('sort');
-    return s && VALID_SORTS.includes(s as SortOrder) ? (s as SortOrder) : 'date_added';
-  });
+  const rawSortParam = searchParams.get('sort');
+  const urlSort: SortOrder =
+    rawSortParam && VALID_SORTS.includes(rawSortParam as SortOrder)
+      ? (rawSortParam as SortOrder)
+      : 'date_added';
+
+  const [sort, setSort] = useState<SortOrder>(urlSort);
 
   const [viewingPage, setViewingPage] = useState(1);
+
+  // Sync derived state during render when navigating to a different search URL
+  // or changing global filters so stale viewingPage/sort from the previous query
+  // do not leak into the new query or overwrite its URL params.
+  const [prevQuery, setPrevQuery] = useState(query);
+  const [prevUrlSort, setPrevUrlSort] = useState(urlSort);
+  const [prevLanguage, setPrevLanguage] = useState(language);
+  const [prevDefaultFilterQuery, setPrevDefaultFilterQuery] = useState(defaultFilterQuery);
+  if (
+    query !== prevQuery ||
+    urlSort !== prevUrlSort ||
+    language !== prevLanguage ||
+    defaultFilterQuery !== prevDefaultFilterQuery
+  ) {
+    setPrevQuery(query);
+    setPrevUrlSort(urlSort);
+    setPrevLanguage(language);
+    setPrevDefaultFilterQuery(defaultFilterQuery);
+    if (query !== prevQuery || urlSort !== prevUrlSort) {
+      setSort(urlSort);
+    }
+    setViewingPage(1);
+  }
 
   const gridRef = useRef<VirtualGalleryGridHandle>(null);
   const floatingNavRef = useRef<FloatingPageNavHandle>(null);

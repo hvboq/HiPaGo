@@ -47,4 +47,16 @@ describe('/api/tagindex/[...path] GET', () => {
     expect(res.status).toBe(503);
     expect(res.headers.get('Cache-Control')).toBe('no-store');
   });
+
+  it('forwards 304 Not Modified without throwing a null-body Response TypeError', async () => {
+    mockBypassFetch.mockResolvedValueOnce(new Response(null, { status: 304 }));
+
+    const res = await GET(makeRequest('global/t/a.json'), {
+      params: Promise.resolve({ path: ['global', 't', 'a.json'] }),
+    });
+
+    expect(res.status).toBe(304);
+    expect(res.headers.get('X-Content-Type-Options')).toBe('nosniff');
+    expect(res.headers.get('Content-Security-Policy')).toBe("default-src 'none'; sandbox");
+  });
 });

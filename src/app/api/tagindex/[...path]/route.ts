@@ -6,6 +6,7 @@ import {
 } from '@/lib/server/proxy-headers';
 
 const TAG_INDEX_BASE = 'https://tagindex.hitomi.la';
+const NULL_BODY_STATUSES = new Set([204, 205, 304]);
 
 export async function GET(
   request: NextRequest,
@@ -25,14 +26,17 @@ export async function GET(
 
   try {
     const response = await bypassFetch(targetUrl, { headers, signal: AbortSignal.timeout(15000) });
-    const body = await response.arrayBuffer();
+    const isNullBody = NULL_BODY_STATUSES.has(response.status);
+    const body = isNullBody ? null : await response.arrayBuffer();
 
     const responseHeaders = new Headers();
     const contentType = response.headers.get('Content-Type');
     if (contentType) responseHeaders.set('Content-Type', contentType);
     const contentRange = response.headers.get('Content-Range');
     if (contentRange) responseHeaders.set('Content-Range', contentRange);
-    responseHeaders.set('Content-Length', String(body.byteLength));
+    if (body !== null) {
+      responseHeaders.set('Content-Length', String(body.byteLength));
+    }
     responseHeaders.set('Access-Control-Allow-Origin', '*');
     responseHeaders.set(
       'Cache-Control',

@@ -96,4 +96,16 @@ describe('/api/hitomi/[...path] GET', () => {
     expect(res.status).toBe(429);
     expect(res.headers.get('Cache-Control')).toBe('no-store');
   });
+
+  it('forwards 304 Not Modified without throwing a null-body Response TypeError', async () => {
+    mockBypassFetch.mockResolvedValueOnce(new Response(null, { status: 304 }));
+
+    const res = await GET(makeRequest('gg.js'), {
+      params: Promise.resolve({ path: ['gg.js'] }),
+    });
+
+    expect(res.status).toBe(304);
+    expect(res.headers.get('X-Content-Type-Options')).toBe('nosniff');
+    expect(res.headers.get('Content-Security-Policy')).toBe("default-src 'none'; sandbox");
+  });
 });

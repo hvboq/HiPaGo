@@ -139,11 +139,22 @@ export function useVirtualGallery(sort: SortOrder = 'date_added') {
   // Apply ratchet via render-phase setState: React re-renders immediately when
   // setState is called during render, so the returned safeTotalLength is always
   // correct without reading/writing a ref during render (react-hooks/refs).
-  if (totalLength > maxTotalLength) {
+  // In default-filter mode, once the full filtered ID list has resolved, its
+  // exact length is authoritative (including shrinking or 0 results) so stale
+  // sessionStorage counts cannot trap the virtualizer in permanent skeletons.
+  const hasAuthoritativeFilteredTotal = hasDefaultFilter && filteredIdsQuery.data !== undefined;
+  if (hasAuthoritativeFilteredTotal) {
+    if (totalLength !== maxTotalLength) {
+      setMaxTotalLength(totalLength);
+      writeCachedTotalLength(language, sort, defaultFilterQuery, totalLength);
+    }
+  } else if (totalLength > maxTotalLength) {
     setMaxTotalLength(totalLength);
     writeCachedTotalLength(language, sort, defaultFilterQuery, totalLength);
   }
-  const safeTotalLength = maxTotalLength > 0 ? maxTotalLength : totalLength;
+  const safeTotalLength = hasAuthoritativeFilteredTotal
+    ? totalLength
+    : (maxTotalLength > 0 ? maxTotalLength : totalLength);
 
   const requestPage = useCallback((pageIndex: number) => {
     setNeededPages((prev) => {

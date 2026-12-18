@@ -88,6 +88,35 @@ interface BypassFetchInit {
 }
 
 const MAX_FALLBACK_REDIRECTS = 5;
+const NULL_BODY_STATUSES = new Set([204, 205, 304]);
+
+function makeAbortError(signal?: AbortSignal): unknown {
+  return signal?.reason ?? new DOMException('The operation was aborted.', 'AbortError');
+}
+
+function raceWithAbort<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
+  if (!signal) return promise;
+  if (signal.aborted) {
+    promise.catch(() => {});
+    return Promise.reject(makeAbortError(signal));
+  }
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => {
+      reject(makeAbortError(signal));
+    };
+    signal.addEventListener('abort', onAbort, { once: true });
+    promise.then(
+      (value) => {
+        signal.removeEventListener('abort', onAbort);
+        resolve(value);
+      },
+      (error) => {
+        signal.removeEventListener('abort', onAbort);
+        reject(error);
+      },
+    );
+  });
+}
 
 function isAllowedBypassHost(host: string): boolean {
   if (host === 'hitomi.la' || host === 'tagindex.hitomi.la') return true;
@@ -150,22 +179,83 @@ export async function bypassFetch(
     const signal = init?.signal;
 
     if (signal?.aborted) {
-      return Promise.reject(signal.reason ?? new DOMException('The operation was aborted.', 'AbortError'));
+      return Promise.reject(makeAbortError(signal));
     }
 
-    const resp = await native.bypassFetch(urlStr, headers ?? undefined);
+    const resp = await raceWithAbort(native.bypassFetch(urlStr, headers ?? undefined), signal);
+
+    if (NULL_BODY_STATUSES.has(resp.status)) {
+      return new Response(null, {
+        status: resp.status,
+        headers: new Headers(resp.headers),
+      });
+    }
 
     // Streaming response (new .node) vs buffered response (old .node)
     if ('read' in resp && typeof resp.read === 'function') {
-      let aborted = false;
-      signal?.addEventListener('abort', () => { aborted = true; }, { once: true });
+      let aborted = Boolean(signal?.aborted);
+      if (aborted) {
+        return Promise.reject(makeAbortError(signal));
+      }
+
+      let activeController: ReadableStreamDefaultController<Uint8Array> | null = null;
+      let settled = false;
+
+      const onAbort = () => {
+        aborted = true;
+        if (activeController && !settled) {
+          settled = true;
+          try {
+            activeController.error(makeAbortError(signal));
+          } catch {
+            // Stream already closed or errored
+          }
+        }
+      };
+
+      const cleanupAbort = () => {
+        signal?.removeEventListener('abort', onAbort);
+      };
+
+      signal?.addEventListener('abort', onAbort, { once: true });
 
       const readable = new ReadableStream<Uint8Array>({
+        start(controller) {
+          activeController = controller;
+        },
         async pull(controller) {
-          if (aborted) { controller.close(); return; }
-          const chunk = await (resp as StreamResponse).read();
-          if (chunk === null || aborted) { controller.close(); }
-          else { controller.enqueue(new Uint8Array(chunk)); }
+          if (settled) return;
+          if (aborted || signal?.aborted) {
+            settled = true;
+            cleanupAbort();
+            controller.error(makeAbortError(signal));
+            return;
+          }
+          try {
+            const chunk = await raceWithAbort((resp as StreamResponse).read(), signal);
+            if (settled) return;
+            if (aborted || signal?.aborted) {
+              settled = true;
+              cleanupAbort();
+              controller.error(makeAbortError(signal));
+            } else if (chunk === null) {
+              settled = true;
+              cleanupAbort();
+              controller.close();
+            } else {
+              controller.enqueue(new Uint8Array(chunk));
+            }
+          } catch (err) {
+            if (!settled) {
+              settled = true;
+              cleanupAbort();
+              controller.error(err);
+            }
+          }
+        },
+        cancel() {
+          settled = true;
+          cleanupAbort();
         },
       });
 
