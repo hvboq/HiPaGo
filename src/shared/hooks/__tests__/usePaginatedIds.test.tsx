@@ -54,6 +54,41 @@ describe('usePaginatedIds', () => {
     expect(result.current.hasNextPage).toBe(false);
   });
 
+  it('refreshes pages when ids swap order keeping first/last/length AND the sum', async () => {
+    const { result, rerender } = setup([1, 2, 3, 4]);
+
+    await waitFor(() => expect(result.current.visibleIds).toEqual([1, 2]));
+    act(() => {
+      result.current.fetchNextPage();
+    });
+    await waitFor(() => expect(result.current.visibleIds).toEqual([1, 2, 3, 4]));
+
+    // [1,2,3,4] and [1,3,2,4] share first, last, length and sum — only an
+    // order-sensitive hash can tell them apart.
+    rerender({ ids: [1, 3, 2, 4] });
+
+    await waitFor(() => expect(result.current.visibleIds).toEqual([1, 3]));
+    act(() => {
+      result.current.fetchNextPage();
+    });
+    await waitFor(() => expect(result.current.visibleIds).toEqual([1, 3, 2, 4]));
+    expect(result.current.hasNextPage).toBe(false);
+  });
+
+  it('refreshes pages when a compensating in-place edit keeps the sum', async () => {
+    const { result, rerender } = setup([1, 2, 5, 6]);
+
+    await waitFor(() => expect(result.current.visibleIds).toEqual([1, 2]));
+    act(() => {
+      result.current.fetchNextPage();
+    });
+    await waitFor(() => expect(result.current.visibleIds).toEqual([1, 2, 5, 6]));
+
+    rerender({ ids: [1, 3, 4, 6] });
+
+    await waitFor(() => expect(result.current.visibleIds).toEqual([1, 3]));
+  });
+
   it('re-pages from the start when the id list is replaced with a different one', async () => {
     const { result, rerender } = setup([1, 2, 3, 4]);
 

@@ -15,9 +15,17 @@ export function usePaginatedIds(
   queryKey: readonly unknown[],
 ): UsePaginatedIdsResult {
   // First/last/length alone miss in-place edits (same endpoints and size,
-  // different middle ids), which would keep serving stale cached pages. The
-  // checksum folds every element into the key so any change refetches.
-  const checksum = ids ? ids.reduce((acc, id) => acc + id, 0) : 0;
+  // different middle ids), which would keep serving stale cached pages. Fold
+  // every id into an order-sensitive FNV-1a hash so swaps and compensating
+  // edits (equal sums) also change the key.
+  let hash = 2166136261;
+  if (ids) {
+    for (const id of ids) {
+      hash ^= id;
+      hash = Math.imul(hash, 16777619);
+    }
+  }
+  const checksum = hash >>> 0;
   const query = useInfiniteQuery({
     queryKey: [
       ...queryKey,

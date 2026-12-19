@@ -941,6 +941,58 @@ describe('filterFavoritesByTags and filterHistoryByTags', () => {
     ).toEqual([701, 700]);
   });
 
+  it('keeps excluding an existing negative when another negative is missing from the DB', async () => {
+    const db = getDb();
+    const rAction = await db.execute('INSERT INTO tag (type, name, count) VALUES (?, ?, ?)', [
+      TAG_TYPE_TO_BYTE[TagType.TAG],
+      'action',
+      10,
+    ]);
+    const actionId = rAction.lastInsertRowId;
+    const action = { type: TagType.TAG, name: 'action' };
+    // Not in the tag table at all — must be skipped, not abort resolution.
+    const missing = { type: TagType.TAG, name: 'no_such_tag_xyz' };
+
+    // 800: action only, 801: no tags. Distinct stamps keep DESC order fixed.
+    for (const [gid, withAction] of [
+      [800, true],
+      [801, false],
+    ] as const) {
+      await db.execute(
+        'INSERT OR REPLACE INTO gallery (id, type, title, date, thumbnail, url, updatedAt) VALUES (?, ?, ?, ?, ?, ?, ?)',
+        [gid, 1, `Missing Negative Gallery ${gid}`, '2024-01-01', '', '', ''],
+      );
+      if (withAction)
+        await db.execute('INSERT OR IGNORE INTO gallery_tag (id, tagId) VALUES (?, ?)', [
+          gid,
+          actionId,
+        ]);
+      await db.execute('INSERT INTO favorites (galleryId, addedAt) VALUES (?, ?)', [
+        gid,
+        gid === 800 ? '2024-01-02T00:00:00.000Z' : '2024-01-03T00:00:00.000Z',
+      ]);
+      await db.execute(
+        'INSERT INTO history (galleryId, lastPage, totalPages, readerMode, viewedAt) VALUES (?, ?, ?, ?, ?)',
+        [gid, 1, 10, 'page', gid === 800 ? '2024-01-02T00:00:00.000Z' : '2024-01-03T00:00:00.000Z'],
+      );
+    }
+
+    // Existing negative first, then the missing one: 800 stays excluded.
+    expect(
+      await filterHistoryByTags([], undefined, [action, missing]),
+    ).toEqual([801]);
+    expect(
+      await filterFavoritesByTags([], undefined, [action, missing]),
+    ).toEqual([801]);
+    // Reversed order behaves the same.
+    expect(
+      await filterHistoryByTags([], undefined, [missing, action]),
+    ).toEqual([801]);
+    expect(
+      await filterFavoritesByTags([], undefined, [missing, action]),
+    ).toEqual([801]);
+  });
+
   it('treats SQLite LIKE wildcards (% and _) literally in tag and title queries', async () => {
     const db = getDb();
     await db.execute('INSERT INTO tag (type, name, count) VALUES (?, ?, ?)', [
