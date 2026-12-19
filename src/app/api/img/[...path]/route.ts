@@ -26,6 +26,7 @@ const SAFE_IMAGE_CONTENT_TYPES = new Set([
 let ggConfig: GgConfig | null = null;
 let ggConfigAt = 0;
 const GG_TTL = 30 * 60 * 1000; // 30 minutes
+const MAX_GG_JS_BYTES = 1024 * 1024; // 1 MiB cap for gg.js config script
 
 async function getGgConfig() {
   if (ggConfig && Date.now() - ggConfigAt < GG_TTL) return ggConfig;
@@ -36,8 +37,12 @@ async function getGgConfig() {
         Referer: 'https://hitomi.la/',
       },
       signal: AbortSignal.timeout(10000),
+      maxBytes: MAX_GG_JS_BYTES,
     });
-    if (!resp.ok) return null;
+    if (!resp.ok) {
+      void resp.body?.cancel().catch(() => {});
+      return null;
+    }
     const text = await resp.text();
     const parsed = parseGgJs(text);
     if (!parsed.pathCode && parsed.mCases.size === 0) return null;
@@ -89,6 +94,7 @@ export async function GET(
     });
 
     if (!response.ok) {
+      void response.body?.cancel().catch(() => {});
       return new Response(null, { status: response.status });
     }
 

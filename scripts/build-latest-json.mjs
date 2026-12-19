@@ -20,7 +20,7 @@ export const REQUIRED_PLATFORMS = ['linux-x86_64', 'windows-x86_64-nsis', 'windo
 
 export function parseArgs(argv) {
   /** @type {Record<string, string>} */
-  const args = {};
+  const args = Object.create(null);
   for (let i = 0; i < argv.length; i++) {
     const key = argv[i];
     if (!key.startsWith('--')) {
@@ -152,8 +152,9 @@ export function buildLatestJson({
     throw new Error(`pubDate must be a valid date string: ${pubDate}`);
   }
 
-  const sigFiles = readdirSync(sigDir)
-    .filter((file) => file.endsWith('.sig'))
+  const sigFiles = readdirSync(sigDir, { withFileTypes: true })
+    .filter((entry) => entry.isFile() && entry.name.endsWith('.sig'))
+    .map((entry) => entry.name)
     .sort((a, b) => a.localeCompare(b));
   if (sigFiles.length === 0) {
     throw new Error(`No .sig files found in ${sigDir}`);

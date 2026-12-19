@@ -34,10 +34,19 @@ if ($provider -eq 'certificate-store') {
   if ([string]::IsNullOrWhiteSpace($FilePath) -or -not (Test-Path -LiteralPath $FilePath -PathType Leaf)) {
     throw "File to sign was not found: $FilePath"
   }
+  $FilePath = [System.IO.Path]::GetFullPath($FilePath)
 
   $timestampUrl = [Environment]::GetEnvironmentVariable('HIPAGO_WINDOWS_TIMESTAMP_URL', 'Process')
   if ([string]::IsNullOrWhiteSpace($timestampUrl)) {
     $timestampUrl = 'http://timestamp.digicert.com'
+  }
+  $timestampUrl = $timestampUrl.Trim()
+  $timestampUri = $null
+  if ($timestampUrl -match '[\s\x00-\x1f\x7f]' -or
+      -not [Uri]::TryCreate($timestampUrl, [UriKind]::Absolute, [ref]$timestampUri) -or
+      ($timestampUri.Scheme -ne 'http' -and $timestampUri.Scheme -ne 'https') -or
+      $timestampUri.UserInfo -ne '') {
+    throw "HIPAGO_WINDOWS_TIMESTAMP_URL must be an absolute HTTP or HTTPS URL without credentials: $timestampUrl"
   }
 
   $arguments = @('sign', '/sha1', $certificateInfo.Thumbprint, '/s', 'My')
@@ -82,6 +91,7 @@ elseif ($provider -eq 'azure-artifact-signing') {
   if ([string]::IsNullOrWhiteSpace($FilePath) -or -not (Test-Path -LiteralPath $FilePath -PathType Leaf)) {
     throw "File to sign was not found: $FilePath"
   }
+  $FilePath = [System.IO.Path]::GetFullPath($FilePath)
   Invoke-HipagoExternalCommand -FilePath $artifactSigner.Source -Arguments @('-e', $endpoint, '-a', $account, '-c', $profile, '-d', 'HiPaGo', $FilePath) -Description "Azure Artifact Signing for $FilePath"
 }
 else {
