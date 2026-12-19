@@ -99,6 +99,45 @@ describe('bypassFetch (unavailable napi addon)', () => {
       await bypassFetch('https://hitomi.la/');
       expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining('napi addon unavailable'));
     });
+
+    it('enforces maxBytes on plain fetch fallback for Content-Length and chunked streams', async () => {
+      const { bypassFetch, ResponseSizeLimitError } = await import('../bypass-fetch');
+
+      // Declared Content-Length over cap rejects up-front.
+      vi.mocked(fetch).mockResolvedValueOnce(
+        new Response('1234567890', { status: 200, headers: { 'Content-Length': '10' } }),
+      );
+      await expect(bypassFetch('https://hitomi.la/', { maxBytes: 8 })).rejects.toThrow(
+        ResponseSizeLimitError,
+      );
+
+      // Streamed response without Content-Length stops and cancels upstream reader when cap is exceeded.
+      const cancelSpy = vi.fn();
+      let chunkIndex = 0;
+      const stream = new ReadableStream<Uint8Array>({
+        pull(controller) {
+          chunkIndex += 1;
+          if (chunkIndex <= 3) {
+            controller.enqueue(new Uint8Array([1, 2, 3, 4]));
+          } else {
+            controller.close();
+          }
+        },
+        cancel() {
+          cancelSpy();
+        },
+      });
+      vi.mocked(fetch).mockResolvedValueOnce(new Response(stream, { status: 200 }));
+
+      const resp = await bypassFetch('https://hitomi.la/', { maxBytes: 6 });
+      await expect(resp.arrayBuffer()).rejects.toThrow(ResponseSizeLimitError);
+      expect(cancelSpy).toHaveBeenCalledTimes(1);
+
+      // Normal response within cap succeeds.
+      vi.mocked(fetch).mockResolvedValueOnce(new Response('hello', { status: 200 }));
+      const okResp = await bypassFetch('https://hitomi.la/', { maxBytes: 5 });
+      expect(await okResp.text()).toBe('hello');
+    });
   });
 
   // -------------------------------------------------------------------------
