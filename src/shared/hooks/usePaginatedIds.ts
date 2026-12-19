@@ -14,8 +14,15 @@ export function usePaginatedIds(
   pageSize: number,
   queryKey: readonly unknown[],
 ): UsePaginatedIdsResult {
+  // First/last/length alone miss in-place edits (same endpoints and size,
+  // different middle ids), which would keep serving stale cached pages. The
+  // checksum folds every element into the key so any change refetches.
+  const checksum = ids ? ids.reduce((acc, id) => acc + id, 0) : 0;
   const query = useInfiniteQuery({
-    queryKey: [...queryKey, ids ? `${ids[0]}-${ids[ids.length - 1]}-${ids.length}` : undefined],
+    queryKey: [
+      ...queryKey,
+      ids ? `${ids[0]}-${ids[ids.length - 1]}-${ids.length}-${checksum}` : undefined,
+    ],
     queryFn: ({ pageParam }): number[] => {
       if (!ids) return [];
       const start = (pageParam as number) * pageSize;

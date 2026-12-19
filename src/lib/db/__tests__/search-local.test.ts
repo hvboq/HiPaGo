@@ -871,6 +871,76 @@ describe('filterFavoritesByTags and filterHistoryByTags', () => {
     expect(await filterHistoryByTags(dupes)).toEqual([501]);
   });
 
+  it('excludes galleries carrying a negative tag from history and favorites', async () => {
+    const db = getDb();
+    const rLoli = await db.execute('INSERT INTO tag (type, name, count) VALUES (?, ?, ?)', [
+      TAG_TYPE_TO_BYTE[TagType.FEMALE],
+      'loli',
+      500,
+    ]);
+    const rAction = await db.execute('INSERT INTO tag (type, name, count) VALUES (?, ?, ?)', [
+      TAG_TYPE_TO_BYTE[TagType.TAG],
+      'action',
+      500,
+    ]);
+    const loliId = rLoli.lastInsertRowId;
+    const actionId = rAction.lastInsertRowId;
+
+    // 700: loli + action, 701: loli only, 702: action only.
+    // Distinct viewedAt/addedAt stamps keep the DESC order deterministic.
+    const stamps: Record<number, string> = {
+      700: '2024-01-02T00:00:00.000Z',
+      701: '2024-01-03T00:00:00.000Z',
+      702: '2024-01-04T00:00:00.000Z',
+    };
+    for (const [gid, withLoli, withAction] of [
+      [700, true, true],
+      [701, true, false],
+      [702, false, true],
+    ] as const) {
+      await db.execute(
+        'INSERT OR REPLACE INTO gallery (id, type, title, date, thumbnail, url, updatedAt) VALUES (?, ?, ?, ?, ?, ?, ?)',
+        [gid, 1, `Negative Gallery ${gid}`, '2024-01-01', '', '', ''],
+      );
+      if (withLoli) await db.execute('INSERT OR IGNORE INTO gallery_tag (id, tagId) VALUES (?, ?)', [gid, loliId]);
+      if (withAction) await db.execute('INSERT OR IGNORE INTO gallery_tag (id, tagId) VALUES (?, ?)', [gid, actionId]);
+      await db.execute('INSERT INTO favorites (galleryId, addedAt) VALUES (?, ?)', [
+        gid,
+        stamps[gid],
+      ]);
+      await db.execute(
+        'INSERT INTO history (galleryId, lastPage, totalPages, readerMode, viewedAt) VALUES (?, ?, ?, ?, ?)',
+        [gid, 1, 10, 'page', stamps[gid]],
+      );
+    }
+
+    const loli = { type: TagType.FEMALE, name: 'loli' };
+    const action = { type: TagType.TAG, name: 'action' };
+
+    // Positive loli minus action → only 701.
+    expect(
+      await filterHistoryByTags([loli], undefined, [action]),
+    ).toEqual([701]);
+    expect(
+      await filterFavoritesByTags([loli], undefined, [action]),
+    ).toEqual([701]);
+
+    // Negative-only query → every gallery without the action tag (DESC by stamp).
+    expect(await filterHistoryByTags([], undefined, [action])).toEqual([701]);
+    expect(await filterFavoritesByTags([], undefined, [action])).toEqual([701]);
+
+    // A negative tag that exists in no gallery changes nothing.
+    await db.execute('INSERT INTO tag (type, name, count) VALUES (?, ?, ?)', [
+      TAG_TYPE_TO_BYTE[TagType.TAG],
+      'ghost',
+      0,
+    ]);
+    const ghost = { type: TagType.TAG, name: 'ghost' };
+    expect(
+      await filterHistoryByTags([loli], undefined, [ghost]),
+    ).toEqual([701, 700]);
+  });
+
   it('treats SQLite LIKE wildcards (% and _) literally in tag and title queries', async () => {
     const db = getDb();
     await db.execute('INSERT INTO tag (type, name, count) VALUES (?, ?, ?)', [

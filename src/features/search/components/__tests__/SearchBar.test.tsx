@@ -216,6 +216,61 @@ describe('SearchBar', () => {
     expect(container).toBeTruthy();
   });
 
+  it('redos with Ctrl+Shift+Z (shifted Z key)', () => {
+    vi.useFakeTimers();
+    const { container } = render(<SearchBar />);
+    const input = getInput(container);
+
+    act(() => {
+      fireEvent.change(input, { target: { value: 'text' } });
+    });
+    act(() => {
+      vi.advanceTimersByTime(600);
+    });
+    act(() => {
+      fireEvent.change(input, { target: { value: 'text2' } });
+    });
+    act(() => {
+      vi.advanceTimersByTime(600);
+    });
+
+    act(() => {
+      fireEvent.keyDown(input, {
+        key: 'z',
+        code: 'KeyZ',
+        ctrlKey: true,
+        nativeEvent: { isComposing: false },
+      });
+    });
+    expect(input.value).toBe('text');
+
+    // Shifted Z arrives as uppercase 'Z' — redo must still trigger.
+    act(() => {
+      fireEvent.keyDown(input, {
+        key: 'Z',
+        code: 'KeyZ',
+        ctrlKey: true,
+        shiftKey: true,
+        nativeEvent: { isComposing: false },
+      });
+    });
+    expect(input.value).toBe('text2');
+
+    vi.useRealTimers();
+  });
+
+  it('focuses the input with Cmd+K (metaKey) as well as Ctrl+K', () => {
+    const { container } = render(<SearchBar />);
+    const input = getInput(container);
+    input.blur();
+
+    act(() => {
+      fireEvent.keyDown(window, { key: 'k', code: 'KeyK', metaKey: true });
+    });
+
+    expect(document.activeElement).toBe(input);
+  });
+
   it('setAutocompleteQuery uses currentToken (last word)', () => {
     const { container } = render(<SearchBar />);
     const input = getInput(container);

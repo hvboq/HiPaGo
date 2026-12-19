@@ -19,8 +19,13 @@ const PAGE_SIZE = 25;
 
 export function FavoritesView({ embedded = false }: { embedded?: boolean }) {
   const t = useT();
-  const [filters, setFilters] = useState<{ tags: Array<{ type: TagType; name: string }>; titleQuery: string }>({ tags: [], titleQuery: '' });
-  const hasFilters = filters.tags.length > 0 || filters.titleQuery.length > 0;
+  const [filters, setFilters] = useState<{
+    tags: Array<{ type: TagType; name: string }>;
+    negativeTags: Array<{ type: TagType; name: string }>;
+    titleQuery: string;
+  }>({ tags: [], negativeTags: [], titleQuery: '' });
+  const hasFilters =
+    filters.tags.length > 0 || filters.negativeTags.length > 0 || filters.titleQuery.length > 0;
 
   const { data: allIds, isLoading } = useQuery({
     queryKey: ['favorites-pages'],
@@ -30,7 +35,12 @@ export function FavoritesView({ embedded = false }: { embedded?: boolean }) {
 
   const { data: filteredIds, isLoading: isFilterLoading } = useQuery({
     queryKey: ['favorites-filtered', filters],
-    queryFn: () => filterFavoritesByTags(filters.tags, filters.titleQuery || undefined),
+    queryFn: () =>
+      filterFavoritesByTags(
+        filters.tags,
+        filters.titleQuery || undefined,
+        filters.negativeTags,
+      ),
     enabled: hasFilters,
     staleTime: 0,
   });

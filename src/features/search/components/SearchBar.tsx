@@ -171,8 +171,9 @@ export function SearchBar({ autoFocus = false }: { autoFocus?: boolean } = {}) {
       // IME guard
       if (e.nativeEvent.isComposing) return;
 
-      switch (e.key) {
-        case 'ArrowDown':
+      // Lowercase the key so shifted shortcuts ('Z', 'Y') match the base cases.
+      switch (e.key.toLowerCase()) {
+        case 'arrowdown':
           e.preventDefault();
           if (!showDropdown) {
             setShowDropdown(true);
@@ -180,11 +181,11 @@ export function SearchBar({ autoFocus = false }: { autoFocus?: boolean } = {}) {
           }
           setSelectedIndex((prev) => (prev < flatItems.length - 1 ? prev + 1 : 0));
           return;
-        case 'ArrowUp':
+        case 'arrowup':
           e.preventDefault();
           setSelectedIndex((prev) => (prev > 0 ? prev - 1 : flatItems.length - 1));
           return;
-        case 'Enter':
+        case 'enter':
           e.preventDefault();
           if (selectedIndex >= 0 && selectedIndex < flatItems.length) {
             const item = flatItems[selectedIndex];
@@ -202,14 +203,16 @@ export function SearchBar({ autoFocus = false }: { autoFocus?: boolean } = {}) {
             doSubmit();
           }
           return;
-        case 'Escape':
+        case 'escape':
           setShowDropdown(false);
           setSelectedIndex(-1);
           return;
         case 'z':
           if (e.ctrlKey || e.metaKey) {
             e.preventDefault();
-            undo();
+            // Shifted Z arrives as uppercase 'Z'; redo on Shift+Z.
+            if (e.shiftKey) redo();
+            else undo();
             return;
           }
           break;
@@ -251,7 +254,7 @@ export function SearchBar({ autoFocus = false }: { autoFocus?: boolean } = {}) {
   useEffect(() => {
     function onKey(e: KeyboardEvent) {
       if (
-        (e.ctrlKey && e.key === 'k') ||
+        ((e.ctrlKey || e.metaKey) && e.key === 'k') ||
         (e.key === '/' &&
           !(
             document.activeElement instanceof HTMLInputElement ||
