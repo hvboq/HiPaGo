@@ -3,10 +3,22 @@
  * Combines DoH + TLS ClientHello fragmentation + Chrome TLS fingerprint.
  */
 
+import {
+  MAX_BYPASS_RESPONSE_BYTES,
+  ResponseSizeLimitError,
+  normalizeMaxBytes,
+  parseContentLength,
+  readBoundedArrayBuffer,
+} from './response-bounds';
+
+export { MAX_BYPASS_RESPONSE_BYTES, ResponseSizeLimitError, readBoundedArrayBuffer };
+
 interface StreamResponse {
   status: number;
   headers: Record<string, string>;
   read(): Promise<Buffer | null>;
+  cancel?(): void | Promise<void>;
+  close?(): void | Promise<void>;
 }
 
 interface BufferedResponse {
@@ -85,10 +97,28 @@ async function getNativeBypassFetch() {
 interface BypassFetchInit {
   headers?: Record<string, string>;
   signal?: AbortSignal;
+  /** Maximum response body size in bytes. Defaults to MAX_BYPASS_RESPONSE_BYTES (64 MiB). */
+  maxBytes?: number;
 }
 
 const MAX_FALLBACK_REDIRECTS = 5;
 const NULL_BODY_STATUSES = new Set([204, 205, 304]);
+
+function isStreamResponse(resp: StreamResponse | BufferedResponse): resp is StreamResponse {
+  return 'read' in resp && typeof resp.read === 'function';
+}
+
+function cancelUpstreamStream(resp: StreamResponse): void {
+  try {
+    if (typeof resp.cancel === 'function') {
+      void Promise.resolve(resp.cancel()).catch(() => {});
+    } else if (typeof resp.close === 'function') {
+      void Promise.resolve(resp.close()).catch(() => {});
+    }
+  } catch {
+    // Best-effort cleanup of optional native stream close/cancel hook
+  }
+}
 
 function makeAbortError(signal?: AbortSignal): unknown {
   return signal?.reason ?? new DOMException('The operation was aborted.', 'AbortError');
@@ -101,20 +131,120 @@ function raceWithAbort<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T>
     return Promise.reject(makeAbortError(signal));
   }
   return new Promise<T>((resolve, reject) => {
+    let done = false;
     const onAbort = () => {
+      if (done) return;
+      done = true;
       reject(makeAbortError(signal));
     };
     signal.addEventListener('abort', onAbort, { once: true });
     promise.then(
       (value) => {
+        if (done) return;
+        done = true;
         signal.removeEventListener('abort', onAbort);
         resolve(value);
       },
       (error) => {
+        if (done) return;
+        done = true;
         signal.removeEventListener('abort', onAbort);
         reject(error);
       },
     );
+  });
+}
+
+function createBoundedWebStream(
+  upstreamBody: ReadableStream<Uint8Array>,
+  maxBytes: number,
+  signal?: AbortSignal,
+): ReadableStream<Uint8Array> {
+  const reader = upstreamBody.getReader();
+  let activeController: ReadableStreamDefaultController<Uint8Array> | null = null;
+  let settled = false;
+  let bytesRead = 0;
+
+  const cleanup = (cancelReader: boolean) => {
+    signal?.removeEventListener('abort', onAbort);
+    if (cancelReader) {
+      void reader.cancel().catch(() => {}).finally(() => {
+        try {
+          reader.releaseLock();
+        } catch {
+          // Lock already released
+        }
+      });
+    } else {
+      try {
+        reader.releaseLock();
+      } catch {
+        // Lock already released
+      }
+    }
+  };
+
+  const failStream = (err: unknown, cancelReader: boolean) => {
+    if (settled) return;
+    settled = true;
+    cleanup(cancelReader);
+    if (activeController) {
+      try {
+        activeController.error(err);
+      } catch {
+        // Stream already closed or errored
+      }
+    }
+  };
+
+  const onAbort = () => {
+    failStream(makeAbortError(signal), true);
+  };
+
+  signal?.addEventListener('abort', onAbort, { once: true });
+
+  return new ReadableStream<Uint8Array>({
+    start(controller) {
+      activeController = controller;
+      if (signal?.aborted) {
+        failStream(makeAbortError(signal), true);
+      }
+    },
+    async pull(controller) {
+      if (settled) return;
+      if (signal?.aborted) {
+        failStream(makeAbortError(signal), true);
+        return;
+      }
+      try {
+        const { done, value } = await raceWithAbort(reader.read(), signal);
+        if (settled) return;
+        if (signal?.aborted) {
+          failStream(makeAbortError(signal), true);
+          return;
+        }
+        if (done) {
+          settled = true;
+          cleanup(false);
+          controller.close();
+          return;
+        }
+        if (!value || value.byteLength === 0) return;
+        if (value.byteLength > maxBytes - bytesRead) {
+          failStream(new ResponseSizeLimitError(maxBytes), true);
+          return;
+        }
+        bytesRead += value.byteLength;
+        controller.enqueue(value);
+      } catch (err) {
+        failStream(err, true);
+      }
+    },
+    cancel() {
+      if (settled) return;
+      settled = true;
+      cleanup(true);
+    },
   });
 }
 
@@ -172,49 +302,84 @@ export async function bypassFetch(
 ): Promise<Response> {
   const urlStr = url.toString();
   const parsedUrl = assertAllowedBypassUrl(urlStr);
+  const maxBytes = normalizeMaxBytes(init?.maxBytes);
   const headers = init?.headers;
+  const signal = init?.signal;
+
+  if (signal?.aborted) {
+    return Promise.reject(makeAbortError(signal));
+  }
 
   const native = await getNativeBypassFetch();
   if (native) {
-    const signal = init?.signal;
-
     if (signal?.aborted) {
       return Promise.reject(makeAbortError(signal));
     }
 
-    const resp = await raceWithAbort(native.bypassFetch(urlStr, headers ?? undefined), signal);
+    const nativePromise = native.bypassFetch(urlStr, headers ?? undefined);
+    // If abort wins the race, cancel any late-arriving native stream if supported.
+    if (signal) {
+      nativePromise.then(
+        (lateResp) => {
+          if (signal.aborted && isStreamResponse(lateResp)) {
+            cancelUpstreamStream(lateResp);
+          }
+        },
+        () => {},
+      );
+    }
+
+    const resp = await raceWithAbort(nativePromise, signal);
 
     if (NULL_BODY_STATUSES.has(resp.status)) {
+      if (isStreamResponse(resp)) {
+        cancelUpstreamStream(resp);
+      }
       return new Response(null, {
         status: resp.status,
         headers: new Headers(resp.headers),
       });
     }
 
+    const declaredLength = parseContentLength(resp.headers);
+    if (declaredLength !== null && declaredLength > maxBytes) {
+      if (isStreamResponse(resp)) {
+        cancelUpstreamStream(resp);
+      }
+      throw new ResponseSizeLimitError(maxBytes);
+    }
+
     // Streaming response (new .node) vs buffered response (old .node)
-    if ('read' in resp && typeof resp.read === 'function') {
-      let aborted = Boolean(signal?.aborted);
-      if (aborted) {
+    if (isStreamResponse(resp)) {
+      if (signal?.aborted) {
+        cancelUpstreamStream(resp);
         return Promise.reject(makeAbortError(signal));
       }
 
       let activeController: ReadableStreamDefaultController<Uint8Array> | null = null;
       let settled = false;
+      let bytesRead = 0;
 
-      const onAbort = () => {
-        aborted = true;
-        if (activeController && !settled) {
-          settled = true;
+      const cleanupAbort = () => {
+        signal?.removeEventListener('abort', onAbort);
+      };
+
+      const failStream = (err: unknown) => {
+        if (settled) return;
+        settled = true;
+        cleanupAbort();
+        cancelUpstreamStream(resp);
+        if (activeController) {
           try {
-            activeController.error(makeAbortError(signal));
+            activeController.error(err);
           } catch {
             // Stream already closed or errored
           }
         }
       };
 
-      const cleanupAbort = () => {
-        signal?.removeEventListener('abort', onAbort);
+      const onAbort = () => {
+        failStream(makeAbortError(signal));
       };
 
       signal?.addEventListener('abort', onAbort, { once: true });
@@ -222,40 +387,45 @@ export async function bypassFetch(
       const readable = new ReadableStream<Uint8Array>({
         start(controller) {
           activeController = controller;
+          if (signal?.aborted) {
+            failStream(makeAbortError(signal));
+          }
         },
         async pull(controller) {
           if (settled) return;
-          if (aborted || signal?.aborted) {
-            settled = true;
-            cleanupAbort();
-            controller.error(makeAbortError(signal));
+          if (signal?.aborted) {
+            failStream(makeAbortError(signal));
             return;
           }
           try {
-            const chunk = await raceWithAbort((resp as StreamResponse).read(), signal);
+            const chunk = await raceWithAbort(resp.read(), signal);
             if (settled) return;
-            if (aborted || signal?.aborted) {
-              settled = true;
-              cleanupAbort();
-              controller.error(makeAbortError(signal));
-            } else if (chunk === null) {
+            if (signal?.aborted) {
+              failStream(makeAbortError(signal));
+              return;
+            }
+            if (chunk === null) {
               settled = true;
               cleanupAbort();
               controller.close();
-            } else {
-              controller.enqueue(new Uint8Array(chunk));
+              return;
             }
+            const chunkBytes = new Uint8Array(chunk);
+            if (chunkBytes.byteLength > maxBytes - bytesRead) {
+              failStream(new ResponseSizeLimitError(maxBytes));
+              return;
+            }
+            bytesRead += chunkBytes.byteLength;
+            controller.enqueue(chunkBytes);
           } catch (err) {
-            if (!settled) {
-              settled = true;
-              cleanupAbort();
-              controller.error(err);
-            }
+            failStream(err);
           }
         },
         cancel() {
+          if (settled) return;
           settled = true;
           cleanupAbort();
+          cancelUpstreamStream(resp);
         },
       });
 
@@ -265,6 +435,10 @@ export async function bypassFetch(
       });
     }
 
+    if (signal?.aborted) {
+      return Promise.reject(makeAbortError(signal));
+    }
+
     // Wrap the Node Buffer in a Uint8Array — the WHATWG `Response` constructor
     // accepts a Uint8Array as BodyInit but not a Node Buffer. Buffer is already
     // a Uint8Array view, so this re-wraps the same bytes without copying. The
@@ -272,6 +446,9 @@ export async function bypassFetch(
     // ArrayBuffer (never SharedArrayBuffer), and BodyInit requires the precise
     // `Uint8Array<ArrayBuffer>` type rather than `Uint8Array<ArrayBufferLike>`.
     const buf = (resp as BufferedResponse).body;
+    if (buf.byteLength > maxBytes) {
+      throw new ResponseSizeLimitError(maxBytes);
+    }
     return new Response(
       new Uint8Array(buf.buffer as ArrayBuffer, buf.byteOffset, buf.byteLength),
       {
@@ -286,7 +463,7 @@ export async function bypassFetch(
   for (let redirects = 0; redirects <= MAX_FALLBACK_REDIRECTS; redirects++) {
     const response = await fetch(currentUrl.href, {
       headers,
-      signal: init?.signal,
+      signal,
       redirect: 'manual',
     });
     const isRedirect =
@@ -295,7 +472,24 @@ export async function bypassFetch(
       response.status === 303 ||
       response.status === 307 ||
       response.status === 308;
-    if (!isRedirect) return response;
+    if (!isRedirect) {
+      if (NULL_BODY_STATUSES.has(response.status)) {
+        return response;
+      }
+      const declaredLength = parseContentLength(response.headers);
+      if (declaredLength !== null && declaredLength > maxBytes) {
+        await response.body?.cancel().catch(() => {});
+        throw new ResponseSizeLimitError(maxBytes);
+      }
+      if (!response.body) {
+        return response;
+      }
+      return new Response(createBoundedWebStream(response.body, maxBytes, signal), {
+        status: response.status,
+        statusText: response.statusText,
+        headers: response.headers,
+      });
+    }
 
     const location = response.headers.get('location');
     if (!location) return response;
@@ -309,8 +503,10 @@ export async function bypassFetch(
       return response;
     }
     if (redirects === MAX_FALLBACK_REDIRECTS) {
+      await response.body?.cancel().catch(() => {});
       throw new Error('Too many redirects');
     }
+    await response.body?.cancel().catch(() => {});
     currentUrl = nextUrl;
   }
   throw new Error('Too many redirects');

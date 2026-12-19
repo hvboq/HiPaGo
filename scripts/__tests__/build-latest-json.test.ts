@@ -1,5 +1,5 @@
 // @vitest-environment node
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -139,5 +139,14 @@ describe('buildLatestJson', () => {
     writeFileSync(join(dir, 'duplicate-x64-setup.exe.sig'), signature('duplicate nsis'));
 
     expect(() => build(dir)).toThrow('Multiple updater signatures map to windows-x86_64-nsis');
+  });
+
+  it('ignores non-file entries with .sig suffix inside sigDir', () => {
+    const dir = makeTempDir();
+    writeRequiredSignatures(dir);
+    mkdirSync(join(dir, 'extra-x64-setup.exe.sig'));
+
+    const manifest = build(dir);
+    expect(manifest.platforms['windows-x86_64-nsis']).toBeDefined();
   });
 });

@@ -108,4 +108,29 @@ describe('/api/hitomi/[...path] GET', () => {
     expect(res.headers.get('X-Content-Type-Options')).toBe('nosniff');
     expect(res.headers.get('Content-Security-Policy')).toBe("default-src 'none'; sandbox");
   });
+
+  it('rejects oversized upstream responses with 502 instead of buffering unbounded memory', async () => {
+    const cancelSpy = vi.fn();
+    const hugeStream = new ReadableStream<Uint8Array>({
+      pull() {
+        // Should never be drained when Content-Length already exceeds MAX_BYPASS_RESPONSE_BYTES
+      },
+      cancel() {
+        cancelSpy();
+      },
+    });
+    mockBypassFetch.mockResolvedValueOnce(
+      new Response(hugeStream, {
+        status: 200,
+        headers: { 'Content-Length': String(64 * 1024 * 1024 + 1) },
+      }),
+    );
+
+    const res = await GET(makeRequest('index-all.nozomi'), {
+      params: Promise.resolve({ path: ['index-all.nozomi'] }),
+    });
+
+    expect(res.status).toBe(502);
+    expect(cancelSpy).toHaveBeenCalledTimes(1);
+  });
 });

@@ -59,4 +59,38 @@ describe('/api/tagindex/[...path] GET', () => {
     expect(res.headers.get('X-Content-Type-Options')).toBe('nosniff');
     expect(res.headers.get('Content-Security-Policy')).toBe("default-src 'none'; sandbox");
   });
+
+  it('rejects dot and empty path segments with 400', async () => {
+    for (const invalidPath of [[], ['.'], ['global', '.', 'a.json'], ['global', '..', 'a.json']]) {
+      mockBypassFetch.mockClear();
+      const res = await GET(makeRequest('invalid'), {
+        params: Promise.resolve({ path: invalidPath }),
+      });
+      expect(res.status).toBe(400);
+      expect(mockBypassFetch).not.toHaveBeenCalled();
+    }
+  });
+
+  it('rejects oversized upstream responses with 502 instead of buffering unbounded memory', async () => {
+    const cancelSpy = vi.fn();
+    const hugeStream = new ReadableStream<Uint8Array>({
+      pull() {},
+      cancel() {
+        cancelSpy();
+      },
+    });
+    mockBypassFetch.mockResolvedValueOnce(
+      new Response(hugeStream, {
+        status: 200,
+        headers: { 'Content-Length': String(64 * 1024 * 1024 + 1) },
+      }),
+    );
+
+    const res = await GET(makeRequest('global/t/a.json'), {
+      params: Promise.resolve({ path: ['global', 't', 'a.json'] }),
+    });
+
+    expect(res.status).toBe(502);
+    expect(cancelSpy).toHaveBeenCalledTimes(1);
+  });
 });

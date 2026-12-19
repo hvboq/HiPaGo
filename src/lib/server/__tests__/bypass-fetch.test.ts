@@ -231,6 +231,131 @@ describe('bypassFetch', () => {
       expect(r204.status).toBe(204);
       expect(r204.body).toBeNull();
     });
+
+    it('rejects native streaming responses whose Content-Length exceeds maxBytes and cancels upstream', async () => {
+      const { bypassFetch: napiStreamFetch } = await import('@hipago/bypass-napi');
+      const { ResponseSizeLimitError } = await import('../bypass-fetch');
+      const cancel = vi.fn();
+      vi.mocked(napiStreamFetch).mockResolvedValueOnce({
+        ...mockStreamResponse([new Uint8Array([1, 2, 3])], 200, { 'Content-Length': '1024' }),
+        cancel,
+      } as unknown as StreamResponse);
+
+      await expect(bypassFetch('https://hitomi.la/', { maxBytes: 16 })).rejects.toThrow(
+        ResponseSizeLimitError,
+      );
+      expect(cancel).toHaveBeenCalledTimes(1);
+    });
+
+    it('errors native streaming responses when streamed chunks exceed maxBytes and stops pulling', async () => {
+      const { bypassFetch: napiStreamFetch } = await import('@hipago/bypass-napi');
+      const { ResponseSizeLimitError } = await import('../bypass-fetch');
+      const cancel = vi.fn();
+      const read = vi
+        .fn()
+        .mockResolvedValueOnce(Buffer.from('12345'))
+        .mockResolvedValueOnce(Buffer.from('67890'))
+        .mockResolvedValueOnce(Buffer.from('overflow'));
+      vi.mocked(napiStreamFetch).mockResolvedValueOnce({
+        status: 200,
+        headers: { 'content-type': 'application/octet-stream' },
+        read,
+        cancel,
+      } as unknown as StreamResponse);
+
+      const resp = await bypassFetch('https://hitomi.la/', { maxBytes: 8 });
+      await expect(resp.arrayBuffer()).rejects.toThrow(ResponseSizeLimitError);
+      expect(read).toHaveBeenCalledTimes(2);
+      expect(cancel).toHaveBeenCalledTimes(1);
+    });
+
+    it('allows native streaming responses exactly at maxBytes', async () => {
+      const { bypassFetch: napiStreamFetch } = await import('@hipago/bypass-napi');
+      vi.mocked(napiStreamFetch).mockResolvedValueOnce(
+        mockStreamResponse([new Uint8Array([1, 2, 3, 4]), new Uint8Array([5, 6, 7, 8])]),
+      );
+
+      const resp = await bypassFetch('https://hitomi.la/', { maxBytes: 8 });
+      const buf = await resp.arrayBuffer();
+      expect(new Uint8Array(buf)).toEqual(new Uint8Array([1, 2, 3, 4, 5, 6, 7, 8]));
+    });
+
+    it('enforces maxBytes on native buffered responses', async () => {
+      const { bypassFetch: napiStreamFetch } = await import('@hipago/bypass-napi');
+      const { ResponseSizeLimitError } = await import('../bypass-fetch');
+      vi.mocked(napiStreamFetch).mockResolvedValueOnce({
+        status: 200,
+        headers: {},
+        body: Buffer.alloc(17),
+      } as unknown as StreamResponse);
+
+      await expect(bypassFetch('https://hitomi.la/', { maxBytes: 16 })).rejects.toThrow(
+        ResponseSizeLimitError,
+      );
+    });
+
+    it('rejects invalid maxBytes options', async () => {
+      await expect(bypassFetch('https://hitomi.la/', { maxBytes: 0 })).rejects.toThrow(RangeError);
+      await expect(bypassFetch('https://hitomi.la/', { maxBytes: -10 })).rejects.toThrow(
+        RangeError,
+      );
+    });
+
+    it('removes AbortSignal listeners after normal completion and cancels upstream on consumer cancel or abort', async () => {
+      const { bypassFetch: napiStreamFetch } = await import('@hipago/bypass-napi');
+
+      // Normal completion removes abort listener without leaking.
+      const normalController = new AbortController();
+      const addSpy = vi.spyOn(normalController.signal, 'addEventListener');
+      const removeSpy = vi.spyOn(normalController.signal, 'removeEventListener');
+      vi.mocked(napiStreamFetch).mockResolvedValueOnce(
+        mockStreamResponse([new Uint8Array([65, 66])]),
+      );
+      const okResp = await bypassFetch('https://hitomi.la/', { signal: normalController.signal });
+      expect(await okResp.text()).toBe('AB');
+      expect(addSpy).toHaveBeenCalled();
+      expect(removeSpy).toHaveBeenCalledTimes(addSpy.mock.calls.length);
+
+      // Consumer cancel invokes upstream cancel and cleans up abort listener.
+      const cancelController = new AbortController();
+      const cancelRemoveSpy = vi.spyOn(cancelController.signal, 'removeEventListener');
+      const upstreamCancel = vi.fn();
+      vi.mocked(napiStreamFetch).mockResolvedValueOnce({
+        status: 200,
+        headers: {},
+        read: vi.fn(async () => Buffer.from('chunk')),
+        cancel: upstreamCancel,
+      } as unknown as StreamResponse);
+      const cancelResp = await bypassFetch('https://hitomi.la/', {
+        signal: cancelController.signal,
+      });
+      await cancelResp.body?.cancel();
+      expect(upstreamCancel).toHaveBeenCalledTimes(1);
+      expect(cancelRemoveSpy).toHaveBeenCalled();
+
+      // Late-resolving native stream after abort is cancelled instead of leaking.
+      const lateController = new AbortController();
+      const lateCancel = vi.fn();
+      let resolveNative!: (value: StreamResponse) => void;
+      vi.mocked(napiStreamFetch).mockImplementationOnce(
+        () =>
+          new Promise<StreamResponse>((resolve) => {
+            resolveNative = resolve;
+          }),
+      );
+      const latePromise = bypassFetch('https://hitomi.la/', { signal: lateController.signal });
+      await Promise.resolve();
+      lateController.abort();
+      await expect(latePromise).rejects.toThrow(/abort/i);
+      resolveNative({
+        status: 200,
+        headers: {},
+        read: vi.fn(async () => null),
+        cancel: lateCancel,
+      } as unknown as StreamResponse);
+      await Promise.resolve();
+      expect(lateCancel).toHaveBeenCalledTimes(1);
+    });
   });
 
   describe('napi module caching', () => {
