@@ -686,6 +686,11 @@ public class GalleryDownloadWorker extends Worker {
             for (File p : progressFiles) {
                 String name = p.getName();
                 String id = name.substring(0, name.length() - ".json".length());
+                if (!DownloadWorkerPlugin.isValidGalleryId(id)) {
+                    //noinspection ResultOfMethodCallIgnored
+                    p.delete();
+                    continue;
+                }
                 synchronized (NativeDownloadRun.lockFor(id)) {
                     File order = new File(
                             new File(getApplicationContext().getFilesDir(), HANDOFF_DIR),
@@ -760,7 +765,7 @@ public class GalleryDownloadWorker extends Worker {
             int count = Math.min(arr.length(), exts.length);
             for (int i = 0; i < count; i++) {
                 String ext = arr.optString(i, "");
-                exts[i] = ext.isEmpty() ? "webp" : ext;
+                exts[i] = isValidExtension(ext) ? ext : "webp";
             }
             return count;
         } catch (Throwable ignored) {
@@ -840,16 +845,26 @@ public class GalleryDownloadWorker extends Worker {
     }
 
     private static JSONObject readOrder(File file) {
+        if (file == null || !file.isFile()) {
+            return null;
+        }
         try {
-            byte[] bytes = new byte[(int) file.length()];
+            long length = file.length();
+            if (length <= 0 || length > DownloadWorkerPlugin.MAX_WORK_ORDER_BYTES) {
+                return null;
+            }
+            byte[] bytes = new byte[(int) length];
             try (java.io.FileInputStream fis = new java.io.FileInputStream(file)) {
                 int off = 0;
                 int n;
                 while (off < bytes.length && (n = fis.read(bytes, off, bytes.length - off)) != -1) {
                     off += n;
                 }
+                if (off != bytes.length || fis.read() != -1) {
+                    return null;
+                }
             }
-            return new JSONObject(new String(bytes, "UTF-8"));
+            return new JSONObject(new String(bytes, java.nio.charset.StandardCharsets.UTF_8));
         } catch (Throwable t) {
             return null;
         }

@@ -53,6 +53,7 @@ public class SafLibrary {
     static final String KEY_TREE_URI = "tree_uri";
     static final String LIBRARY_ROOT = "HiPaGo";
     static final String IMAGE_CACHE_ROOT = "image-cache";
+    static final int MAX_READ_BYTES = 64 * 1024 * 1024;
 
     private static final String[] DOCUMENT_PROJECTION = {
             DocumentsContract.Document.COLUMN_DOCUMENT_ID,
@@ -268,6 +269,12 @@ public class SafLibrary {
         }
         if (relPath.startsWith("/") || relPath.indexOf('\\') >= 0 || relPath.indexOf('\0') >= 0) {
             throw new SecurityException("path traversal");
+        }
+        for (int i = 0; i < relPath.length(); i++) {
+            char c = relPath.charAt(i);
+            if (c < 0x20 || c == 0x7f) {
+                throw new SecurityException("path traversal");
+            }
         }
         String[] segments = relPath.split("/", -1);
         for (String segment : segments) {
@@ -612,8 +619,15 @@ public class SafLibrary {
              java.io.ByteArrayOutputStream bos = new java.io.ByteArrayOutputStream()) {
             if (is == null) throw new Exception("openInputStream returned null");
             byte[] buf = new byte[65536];
+            int total = 0;
             int n;
-            while ((n = is.read(buf)) != -1) bos.write(buf, 0, n);
+            while ((n = is.read(buf)) != -1) {
+                if (n > MAX_READ_BYTES - total) {
+                    throw new java.io.IOException("SAF file exceeded maximum read size");
+                }
+                bos.write(buf, 0, n);
+                total += n;
+            }
             return bos.toByteArray();
         }
     }

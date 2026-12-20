@@ -18,12 +18,18 @@ runs:
       if: runner.os == 'macOS'
       shell: bash
       run: |
+        set -euo pipefail
         # Install only when absent — macOS runners preinstall cmake, and a
         # plain `brew install` on an existing formula emits an annotation.
         for pkg in llvm cmake; do
           brew list "$pkg" &>/dev/null || brew install "$pkg"
         done
-        echo "LIBCLANG_PATH=$(brew --prefix llvm)/lib" >> "$GITHUB_ENV"
+        llvm_lib="$(brew --prefix llvm)/lib"
+        if [[ -z "$llvm_lib" || ! -d "$llvm_lib" || "$llvm_lib" == *$'\n'* || "$llvm_lib" == *$'\r'* ]]; then
+          echo "::error::Invalid LIBCLANG_PATH resolved from Homebrew LLVM" >&2
+          exit 1
+        fi
+        printf 'LIBCLANG_PATH=%s\n' "$llvm_lib" >> "$GITHUB_ENV"
 
     - name: Install LLVM + cmake (Windows)
       if: runner.os == 'Windows'
@@ -31,32 +37,50 @@ runs:
       run: |
         $ErrorActionPreference = 'Stop'
         choco install llvm cmake nasm --yes --no-progress
+        if ($LASTEXITCODE -ne 0) {
+          throw "choco install failed with exit code $LASTEXITCODE"
+        }
 
         $llvmRoot = 'C:\Program Files\LLVM'
         $llvmBin = Join-Path $llvmRoot 'bin'
         $clang = Join-Path $llvmBin 'clang.exe'
         $libclang = Join-Path $llvmBin 'libclang.dll'
-        if (-not (Test-Path -LiteralPath $clang)) {
+        if (-not (Test-Path -LiteralPath $clang -PathType Leaf)) {
           throw "clang.exe was not installed at $clang"
         }
-        if (-not (Test-Path -LiteralPath $libclang)) {
+        if (-not (Test-Path -LiteralPath $libclang -PathType Leaf)) {
           throw "libclang.dll was not installed at $libclang"
         }
 
         $resourceDir = Get-ChildItem -LiteralPath (Join-Path $llvmRoot 'lib\clang') -Directory |
-          Where-Object { $_.Name -match '^\d+(\.\d+)*$' } |
-          Sort-Object { [version]$_.Name } -Descending |
+          Where-Object { $_.Name -match '^\d+(?:\.\d+){0,3}$' } |
+          Sort-Object {
+            $parts = @($_.Name -split '\.')
+            $padded = @($parts + @('0', '0', '0', '0'))
+            [version](($padded[0..3]) -join '.')
+          } -Descending |
           Select-Object -First 1
-        if ($null -eq $resourceDir -or -not (Test-Path -LiteralPath (Join-Path $resourceDir.FullName 'include'))) {
+        if ($null -eq $resourceDir -or -not (Test-Path -LiteralPath (Join-Path $resourceDir.FullName 'include') -PathType Container)) {
           throw 'Unable to locate the Clang resource include directory.'
         }
 
         $resourceInclude = (Join-Path $resourceDir.FullName 'include').Replace('\', '/')
+        foreach ($entry in @($llvmBin, $clang, $resourceInclude)) {
+          if ($entry -match '[\r\n]') {
+            throw 'Resolved LLVM path contains an unexpected newline character.'
+          }
+        }
+        if ($resourceInclude -match '"') {
+          throw 'Resolved Clang resource include path contains an unexpected quote character.'
+        }
         "LIBCLANG_PATH=$llvmBin" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
         "CLANG_PATH=$clang" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
         "BINDGEN_EXTRA_CLANG_ARGS=-isystem `"$resourceInclude`"" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
         $llvmBin | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
 
         & $clang --version
+        if ($LASTEXITCODE -ne 0) { throw "clang --version failed with exit code $LASTEXITCODE" }
         cmake --version
+        if ($LASTEXITCODE -ne 0) { throw "cmake --version failed with exit code $LASTEXITCODE" }
         nasm -v
+        if ($LASTEXITCODE -ne 0) { throw "nasm -v failed with exit code $LASTEXITCODE" }

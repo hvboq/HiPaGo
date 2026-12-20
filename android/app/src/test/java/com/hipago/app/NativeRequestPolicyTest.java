@@ -44,6 +44,9 @@ public class NativeRequestPolicyTest {
                 "https://.gold-usergeneratedcontent.net/",
                 "https://a..gold-usergeneratedcontent.net/",
                 "https://.a.gold-usergeneratedcontent.net/",
+                "https://-bad.gold-usergeneratedcontent.net/",
+                "https://bad-.gold-usergeneratedcontent.net/",
+                "https://a_b.gold-usergeneratedcontent.net/",
                 "https://evilgold-usergeneratedcontent.net/",
                 "https://gold-usergeneratedcontent.net.evil.example/",
                 "https://user@hitomi.la/",
@@ -87,6 +90,7 @@ public class NativeRequestPolicyTest {
         assertInvalidHeaders(singleHeader("User-Agent", "ok\r\nX-Evil: 1"));
         assertInvalidHeaders(singleHeader("User-Agent", "ok\0nul"));
         assertInvalidHeaders(singleHeader("Accept", "ok\u0007bell"));
+        assertInvalidHeaders(singleHeader("Accept", "ok\u0080high"));
         assertInvalidHeaders(singleHeader("Accept", repeat('a', 4097)));
 
         Map<String, String> duplicate = new LinkedHashMap<>();
@@ -177,11 +181,16 @@ public class NativeRequestPolicyTest {
         NativeRequestPolicy.requireAllowedGitHubApiUrl(
                 "https://api.github.com/repos/VTSB/HiPaGo/releases/latest"
         );
+        NativeRequestPolicy.requireAllowedGitHubApiUrl(
+                "https://api.github.com/repositories/123456789/releases/latest"
+        );
         for (String bad : new String[] {
                 "http://api.github.com/repos/VTSB/HiPaGo/releases/latest",
                 "https://evil.example/repos/VTSB/HiPaGo/releases/latest",
                 "https://api.github.com:8443/repos/VTSB/HiPaGo/releases/latest",
-                "https://user@api.github.com/repos/VTSB/HiPaGo/releases/latest"
+                "https://user@api.github.com/repos/VTSB/HiPaGo/releases/latest",
+                "https://api.github.com/repos/attacker/evil/releases/latest",
+                "https://api.github.com/repos/VTSB/HiPaGo/releases/latest?per_page=1"
         }) {
             try {
                 NativeRequestPolicy.requireAllowedGitHubApiUrl(bad);
