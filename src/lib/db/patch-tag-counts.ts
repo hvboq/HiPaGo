@@ -18,6 +18,10 @@ const TAG_TYPE_TO_FIELD: Partial<Record<TagType, string>> = {
   tag: 'tag',
   female: 'female',
   male: 'male',
+  // Gallery blocks also store language/type tags; without these entries their
+  // count=0 rows are never patched and suggestions rank them by local usage.
+  language: 'language',
+  type: 'type',
 };
 
 /**

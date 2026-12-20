@@ -50,11 +50,14 @@ function parseFilterTagToken(token: string): { type: TagType; name: string } | n
   return { type: resolvedType, name: displayName };
 }
 
+export interface FilterBarTags {
+  tags: Array<{ type: TagType; name: string }>;
+  negativeTags: Array<{ type: TagType; name: string }>;
+  titleQuery: string;
+}
+
 export interface FilterBarProps {
-  onFilterChange: (filters: {
-    tags: Array<{ type: TagType; name: string }>;
-    titleQuery: string;
-  }) => void;
+  onFilterChange: (filters: FilterBarTags) => void;
   placeholder?: string;
 }
 
@@ -157,14 +160,24 @@ export function FilterBar({ onFilterChange, placeholder }: FilterBarProps) {
   useEffect(() => {
     const tokens = value.split(/\s+/).filter(Boolean);
     const tags: Array<{ type: TagType; name: string }> = [];
+    const negativeTags: Array<{ type: TagType; name: string }> = [];
     const titleTokens: string[] = [];
     for (const token of tokens) {
+      // '-type:name' excludes galleries carrying that tag; a leading '-' on
+      // plain text stays title text.
+      if (token.startsWith('-') && token.length > 1) {
+        const negated = parseFilterTagToken(token.slice(1));
+        if (negated) {
+          negativeTags.push(negated);
+          continue;
+        }
+      }
       const parsed = parseFilterTagToken(token);
       if (parsed) tags.push(parsed);
       else titleTokens.push(token);
     }
     const titleQuery = titleTokens.join(' ').trim();
-    onFilterChange({ tags, titleQuery });
+    onFilterChange({ tags, negativeTags, titleQuery });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [value]);
 
@@ -211,15 +224,19 @@ export function FilterBar({ onFilterChange, placeholder }: FilterBarProps) {
     (e: React.KeyboardEvent<HTMLInputElement>) => {
       if (e.nativeEvent.isComposing) return;
 
-      // Ctrl+Z: undo
-      if ((e.ctrlKey || e.metaKey) && e.key === 'z' && !e.shiftKey) {
+      // Lowercase once: shifted shortcuts arrive as 'Z'/'Y'.
+      const key = e.key.toLowerCase();
+
+      // Ctrl+Z: undo, Ctrl+Shift+Z: redo
+      if ((e.ctrlKey || e.metaKey) && key === 'z') {
         e.preventDefault();
-        undo();
+        if (e.shiftKey) redo();
+        else undo();
         return;
       }
 
-      // Ctrl+Shift+Z / Ctrl+Y: redo
-      if ((e.ctrlKey || e.metaKey) && (e.key === 'y' || (e.key === 'z' && e.shiftKey))) {
+      // Ctrl+Y: redo
+      if ((e.ctrlKey || e.metaKey) && key === 'y') {
         e.preventDefault();
         redo();
         return;

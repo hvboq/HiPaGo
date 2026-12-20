@@ -451,6 +451,76 @@ describe('FilterBar integration', () => {
     expect(afterUndo.tags).toEqual([]);
   });
 
+  it('redos with Ctrl+Shift+Z (shifted Z key)', () => {
+    const onFilterChange = vi.fn();
+    const { container } = render(
+      <FilterBar onFilterChange={onFilterChange} placeholder="Search..." />,
+    );
+    const mainInput = getMainInput(container);
+
+    act(() => {
+      fireEvent.change(mainInput, { target: { value: 'ab' } });
+    });
+    act(() => {
+      vi.advanceTimersByTime(600);
+    });
+    act(() => {
+      fireEvent.change(mainInput, { target: { value: 'abc' } });
+    });
+    act(() => {
+      vi.advanceTimersByTime(600);
+    });
+
+    act(() => {
+      fireEvent.keyDown(mainInput, { key: 'z', code: 'KeyZ', ctrlKey: true });
+    });
+    expect(mainInput).toHaveValue('ab');
+
+    act(() => {
+      fireEvent.keyDown(mainInput, { key: 'Z', code: 'KeyZ', ctrlKey: true, shiftKey: true });
+    });
+    expect(mainInput).toHaveValue('abc');
+  });
+
+  it('treats a negative tag token as an exclusion instead of title text', () => {
+    const onFilterChange = vi.fn();
+    const { container } = render(
+      <FilterBar onFilterChange={onFilterChange} placeholder="Search..." />,
+    );
+    const mainInput = getMainInput(container);
+
+    act(() => {
+      fireEvent.change(mainInput, { target: { value: '-female:lo hello' } });
+    });
+    act(() => {
+      vi.runAllTimers();
+    });
+
+    const lastCall = onFilterChange.mock.calls[onFilterChange.mock.calls.length - 1][0];
+    expect(lastCall.tags).toEqual([]);
+    expect(lastCall.negativeTags).toEqual([{ type: 'female', name: 'lo' }]);
+    expect(lastCall.titleQuery).toBe('hello');
+  });
+
+  it('keeps a negative free-text token in the title query', () => {
+    const onFilterChange = vi.fn();
+    const { container } = render(
+      <FilterBar onFilterChange={onFilterChange} placeholder="Search..." />,
+    );
+    const mainInput = getMainInput(container);
+
+    act(() => {
+      fireEvent.change(mainInput, { target: { value: '-hello' } });
+    });
+    act(() => {
+      vi.runAllTimers();
+    });
+
+    const lastCall = onFilterChange.mock.calls[onFilterChange.mock.calls.length - 1][0];
+    expect(lastCall.negativeTags).toEqual([]);
+    expect(lastCall.titleQuery).toBe('-hello');
+  });
+
   it('clear button clears value and notifies onFilterChange', async () => {
     mockSearchLocalTags.mockResolvedValue([{ tagType: 'female', tag: 'loli', amount: 10 }]);
     const onFilterChange = vi.fn();

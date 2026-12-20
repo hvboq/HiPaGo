@@ -91,9 +91,11 @@ export function HistoryView({ embedded = false }: { embedded?: boolean }) {
 
   const [filters, setFilters] = useState<{
     tags: Array<{ type: TagType; name: string }>;
+    negativeTags: Array<{ type: TagType; name: string }>;
     titleQuery: string;
-  }>({ tags: [], titleQuery: '' });
-  const hasFilters = filters.tags.length > 0 || filters.titleQuery.length > 0;
+  }>({ tags: [], negativeTags: [], titleQuery: '' });
+  const hasFilters =
+    filters.tags.length > 0 || filters.negativeTags.length > 0 || filters.titleQuery.length > 0;
 
   const { data: entries, isLoading } = useQuery({
     queryKey: ['history-grouped'],
@@ -103,7 +105,12 @@ export function HistoryView({ embedded = false }: { embedded?: boolean }) {
 
   const { data: filteredIds, isLoading: isFilterLoading } = useQuery({
     queryKey: ['history-filtered', filters],
-    queryFn: () => filterHistoryByTags(filters.tags, filters.titleQuery || undefined),
+    queryFn: () =>
+      filterHistoryByTags(
+        filters.tags,
+        filters.titleQuery || undefined,
+        filters.negativeTags,
+      ),
     enabled: hasFilters,
     staleTime: 0,
   });

@@ -127,6 +127,33 @@ describe('patchNewTagCounts', () => {
     expect((await getTag(maleId))!.count).toBe(3);
   });
 
+  it('patches language and type tags through their tagindex fields', async () => {
+    const langId = await findOrCreateTag(TagType.LANGUAGE, 'korean');
+    const typeId = await findOrCreateTag(TagType.TYPE, 'doujinshi');
+
+    vi.mocked(apiClient.fetchUrl)
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => [['korean', 4321, 'language']],
+      } as Response)
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => [['doujinshi', 77, 'type']],
+      } as Response);
+
+    await patchNewTagCounts([
+      { type: TagType.LANGUAGE, name: 'korean' },
+      { type: TagType.TYPE, name: 'doujinshi' },
+    ]);
+
+    const calls = vi.mocked(apiClient.fetchUrl).mock.calls;
+    expect(calls[0][0]).toMatch(/\/api\/tagindex\/language\//);
+    expect(calls[1][0]).toMatch(/\/api\/tagindex\/type\//);
+
+    expect((await getTag(langId))!.count).toBe(4321);
+    expect((await getTag(typeId))!.count).toBe(77);
+  });
+
   it('uses "tag" field for TagType.TAG', async () => {
     const tagId = await findOrCreateTag(TagType.TAG, 'some-tag');
 

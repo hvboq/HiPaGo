@@ -251,6 +251,7 @@ export async function searchLocalGalleryIdsByTitle(titleQuery: string): Promise<
 async function resolveFilterTagIds(
   db: SearchDb,
   tags: Array<{ type: TagType; name: string }>,
+  skipMissing = false,
 ): Promise<number[] | null> {
   const tagIds = new Set<number>();
   for (const tag of tags) {
@@ -266,7 +267,12 @@ async function resolveFilterTagIds(
         [typeByte, tag.name.replace(/_/g, ' ')],
       );
     }
-    if (found.length === 0) return null;
+    // Negatives tolerate unknown tags (nothing to exclude); positives
+    // resolving to nothing means the whole filter matches nothing.
+    if (found.length === 0) {
+      if (skipMissing) continue;
+      return null;
+    }
     tagIds.add(found[0].tagId);
   }
   return Array.from(tagIds);
@@ -275,10 +281,19 @@ async function resolveFilterTagIds(
 export async function filterHistoryByTags(
   tags: Array<{ type: TagType; name: string }>,
   titleQuery?: string,
+  negativeTags?: Array<{ type: TagType; name: string }>,
 ): Promise<number[]> {
   const db = await ensureDb();
 
-  if (tags.length === 0 && !titleQuery) {
+  // Resolve tag names to unique tagIds (normalizing underscore search forms to space DB names)
+  const tagIds = await resolveFilterTagIds(db, tags);
+  if (tagIds === null) return [];
+  const negativeIds =
+    negativeTags && negativeTags.length > 0
+      ? ((await resolveFilterTagIds(db, negativeTags, true)) ?? [])
+      : [];
+
+  if (tagIds.length === 0 && negativeIds.length === 0 && !titleQuery) {
     const rows = await db.query<{ galleryId: number }>(
       'SELECT galleryId FROM history ORDER BY viewedAt DESC',
       [],
@@ -286,11 +301,12 @@ export async function filterHistoryByTags(
     return rows.map((r) => r.galleryId);
   }
 
-  // Resolve tag names to unique tagIds (normalizing underscore search forms to space DB names)
-  const tagIds = await resolveFilterTagIds(db, tags);
-  if (tagIds === null) return [];
-
   const titleLike = titleQuery ? '%' + escapeLikePattern(titleQuery.toLowerCase()) + '%' : null;
+  const negPlaceholders = negativeIds.map(() => '?').join(',');
+  const notExists =
+    negativeIds.length > 0
+      ? ` AND NOT EXISTS (SELECT 1 FROM gallery_tag nx WHERE nx.id = h.galleryId AND nx.tagId IN (${negPlaceholders}))`
+      : '';
 
   if (tagIds.length > 0 && titleLike) {
     const placeholders = tagIds.map(() => '?').join(',');
@@ -301,10 +317,11 @@ export async function filterHistoryByTags(
        JOIN gallery g ON g.id = h.galleryId
        WHERE gt.tagId IN (${placeholders})
          AND LOWER(g.title) LIKE ? ESCAPE '\\'
+         ${notExists}
        GROUP BY h.galleryId
        HAVING COUNT(DISTINCT gt.tagId) = ?
        ORDER BY h.viewedAt DESC`,
-      [...tagIds, titleLike, tagIds.length],
+      [...tagIds, titleLike, ...negativeIds, tagIds.length],
     );
     return rows.map((r) => r.galleryId);
   }
@@ -316,10 +333,34 @@ export async function filterHistoryByTags(
        FROM history h
        JOIN gallery_tag gt ON gt.id = h.galleryId
        WHERE gt.tagId IN (${placeholders})
+         ${notExists}
        GROUP BY h.galleryId
        HAVING COUNT(DISTINCT gt.tagId) = ?
        ORDER BY h.viewedAt DESC`,
-      [...tagIds, tagIds.length],
+      [...tagIds, ...negativeIds, tagIds.length],
+    );
+    return rows.map((r) => r.galleryId);
+  }
+
+  if (negativeIds.length > 0) {
+    if (titleLike) {
+      const rows = await db.query<{ galleryId: number }>(
+        `SELECT h.galleryId
+         FROM history h
+         JOIN gallery g ON g.id = h.galleryId
+         WHERE NOT EXISTS (SELECT 1 FROM gallery_tag nx WHERE nx.id = h.galleryId AND nx.tagId IN (${negPlaceholders}))
+           AND LOWER(g.title) LIKE ? ESCAPE '\\'
+         ORDER BY h.viewedAt DESC`,
+        [...negativeIds, titleLike],
+      );
+      return rows.map((r) => r.galleryId);
+    }
+    const rows = await db.query<{ galleryId: number }>(
+      `SELECT h.galleryId
+       FROM history h
+       WHERE NOT EXISTS (SELECT 1 FROM gallery_tag nx WHERE nx.id = h.galleryId AND nx.tagId IN (${negPlaceholders}))
+       ORDER BY h.viewedAt DESC`,
+      [...negativeIds],
     );
     return rows.map((r) => r.galleryId);
   }
@@ -339,10 +380,19 @@ export async function filterHistoryByTags(
 export async function filterFavoritesByTags(
   tags: Array<{ type: TagType; name: string }>,
   titleQuery?: string,
+  negativeTags?: Array<{ type: TagType; name: string }>,
 ): Promise<number[]> {
   const db = await ensureDb();
 
-  if (tags.length === 0 && !titleQuery) {
+  // Resolve tag names to unique tagIds (normalizing underscore search forms to space DB names)
+  const tagIds = await resolveFilterTagIds(db, tags);
+  if (tagIds === null) return [];
+  const negativeIds =
+    negativeTags && negativeTags.length > 0
+      ? ((await resolveFilterTagIds(db, negativeTags, true)) ?? [])
+      : [];
+
+  if (tagIds.length === 0 && negativeIds.length === 0 && !titleQuery) {
     const rows = await db.query<{ galleryId: number }>(
       'SELECT galleryId FROM favorites ORDER BY addedAt DESC',
       [],
@@ -350,11 +400,12 @@ export async function filterFavoritesByTags(
     return rows.map((r) => r.galleryId);
   }
 
-  // Resolve tag names to unique tagIds (normalizing underscore search forms to space DB names)
-  const tagIds = await resolveFilterTagIds(db, tags);
-  if (tagIds === null) return [];
-
   const titleLike = titleQuery ? '%' + escapeLikePattern(titleQuery.toLowerCase()) + '%' : null;
+  const negPlaceholders = negativeIds.map(() => '?').join(',');
+  const notExists =
+    negativeIds.length > 0
+      ? ` AND NOT EXISTS (SELECT 1 FROM gallery_tag nx WHERE nx.id = f.galleryId AND nx.tagId IN (${negPlaceholders}))`
+      : '';
 
   if (tagIds.length > 0 && titleLike) {
     const placeholders = tagIds.map(() => '?').join(',');
@@ -365,10 +416,11 @@ export async function filterFavoritesByTags(
        JOIN gallery g ON g.id = f.galleryId
        WHERE gt.tagId IN (${placeholders})
          AND LOWER(g.title) LIKE ? ESCAPE '\\'
+         ${notExists}
        GROUP BY f.galleryId
        HAVING COUNT(DISTINCT gt.tagId) = ?
        ORDER BY f.addedAt DESC`,
-      [...tagIds, titleLike, tagIds.length],
+      [...tagIds, titleLike, ...negativeIds, tagIds.length],
     );
     return rows.map((r) => r.galleryId);
   }
@@ -380,10 +432,34 @@ export async function filterFavoritesByTags(
        FROM favorites f
        JOIN gallery_tag gt ON gt.id = f.galleryId
        WHERE gt.tagId IN (${placeholders})
+         ${notExists}
        GROUP BY f.galleryId
        HAVING COUNT(DISTINCT gt.tagId) = ?
        ORDER BY f.addedAt DESC`,
-      [...tagIds, tagIds.length],
+      [...tagIds, ...negativeIds, tagIds.length],
+    );
+    return rows.map((r) => r.galleryId);
+  }
+
+  if (negativeIds.length > 0) {
+    if (titleLike) {
+      const rows = await db.query<{ galleryId: number }>(
+        `SELECT f.galleryId
+         FROM favorites f
+         JOIN gallery g ON g.id = f.galleryId
+         WHERE NOT EXISTS (SELECT 1 FROM gallery_tag nx WHERE nx.id = f.galleryId AND nx.tagId IN (${negPlaceholders}))
+           AND LOWER(g.title) LIKE ? ESCAPE '\\'
+         ORDER BY f.addedAt DESC`,
+        [...negativeIds, titleLike],
+      );
+      return rows.map((r) => r.galleryId);
+    }
+    const rows = await db.query<{ galleryId: number }>(
+      `SELECT f.galleryId
+       FROM favorites f
+       WHERE NOT EXISTS (SELECT 1 FROM gallery_tag nx WHERE nx.id = f.galleryId AND nx.tagId IN (${negPlaceholders}))
+       ORDER BY f.addedAt DESC`,
+      [...negativeIds],
     );
     return rows.map((r) => r.galleryId);
   }
