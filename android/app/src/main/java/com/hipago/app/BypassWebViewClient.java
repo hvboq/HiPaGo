@@ -68,7 +68,7 @@ public class BypassWebViewClient extends BridgeWebViewClient {
             String mime = "application/octet-stream";
             for (Map.Entry<String, String> e : resp.getHeaders().entrySet()) {
                 if ("content-type".equalsIgnoreCase(e.getKey()) && e.getValue() != null) {
-                    mime = e.getValue().split(";")[0].trim();
+                    mime = sanitizeResponseMime(e.getValue());
                     break;
                 }
             }
@@ -89,13 +89,18 @@ public class BypassWebViewClient extends BridgeWebViewClient {
             for (Map.Entry<String, String> e : resp.getHeaders().entrySet()) {
                 if (e.getKey() == null || e.getValue() == null) continue;
                 String k = e.getKey();
-                if (k.equalsIgnoreCase("Content-Range")
-                        || k.equalsIgnoreCase("Accept-Ranges")) {
-                    responseHeaders.put(k, e.getValue());
+                if ((k.equalsIgnoreCase("Content-Range")
+                        || k.equalsIgnoreCase("Accept-Ranges"))
+                        && isValidHeaderValue(e.getValue())) {
+                    String canonical = k.equalsIgnoreCase("Content-Range")
+                            ? "Content-Range"
+                            : "Accept-Ranges";
+                    putHeader(responseHeaders, canonical, e.getValue());
                 }
             }
 
-            int status = resp.getStatus() >= 100 ? resp.getStatus() : 200;
+            int rawStatus = resp.getStatus();
+            int status = (rawStatus >= 100 && rawStatus <= 599) ? rawStatus : 502;
             WebResourceResponse out = new WebResourceResponse(
                     mime, null, new ByteArrayInputStream(resp.getBody()));
             out.setStatusCodeAndReasonPhrase(status, reasonPhrase(status));
@@ -156,10 +161,17 @@ public class BypassWebViewClient extends BridgeWebViewClient {
             "origin",
             "accept-encoding",
             "cookie",
+            "cookie2",
             "x-forwarded-for",
             "x-forwarded-host",
             "x-forwarded-proto",
             "x-real-ip",
+            "x-client-ip",
+            "x-originating-ip",
+            "x-cluster-client-ip",
+            "cf-connecting-ip",
+            "true-client-ip",
+            "via",
             "forwarded",
             "host",
             "connection",
@@ -198,13 +210,30 @@ public class BypassWebViewClient extends BridgeWebViewClient {
         return true;
     }
 
+    static String sanitizeResponseMime(String rawContentType) {
+        if (rawContentType == null) {
+            return "application/octet-stream";
+        }
+        String candidate = rawContentType.split(";", 2)[0].trim().toLowerCase(Locale.ROOT);
+        int slash = candidate.indexOf('/');
+        if (slash <= 0 || slash != candidate.lastIndexOf('/') || slash == candidate.length() - 1) {
+            return "application/octet-stream";
+        }
+        String type = candidate.substring(0, slash);
+        String subtype = candidate.substring(slash + 1);
+        if (!isValidHeaderName(type) || !isValidHeaderName(subtype)) {
+            return "application/octet-stream";
+        }
+        return candidate;
+    }
+
     private static boolean isValidHeaderValue(String value) {
         if (value.length() > MAX_HEADER_VALUE_LENGTH) {
             return false;
         }
         for (int i = 0; i < value.length(); i++) {
             char c = value.charAt(i);
-            if ((c < 0x20 && c != '\t') || c == 0x7f) {
+            if ((c < 0x20 && c != '\t') || c >= 0x7f) {
                 return false;
             }
         }

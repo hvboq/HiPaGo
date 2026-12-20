@@ -119,6 +119,15 @@ public class UpdaterPluginTest {
         assertTrue(UpdaterPlugin.isTerminalDownloadStatus(-1));
     }
 
+    @Test
+    public void apkSizeCheckRejectsEmptyAndOversizedFiles() {
+        assertFalse(UpdaterPlugin.isAllowedApkSize(-1L));
+        assertFalse(UpdaterPlugin.isAllowedApkSize(0L));
+        assertTrue(UpdaterPlugin.isAllowedApkSize(1L));
+        assertTrue(UpdaterPlugin.isAllowedApkSize(UpdaterPlugin.MAX_APK_BYTES));
+        assertFalse(UpdaterPlugin.isAllowedApkSize(UpdaterPlugin.MAX_APK_BYTES + 1L));
+    }
+
     private static JSONObject asset(String name, String url) throws Exception {
         JSONObject result = new JSONObject();
         result.put("name", name);

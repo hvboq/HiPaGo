@@ -223,4 +223,37 @@ public class BypassWebViewClientTest {
                 "https://evil.hitomi.la/galleries/1.html", false));
         assertFalse(BypassWebViewClient.shouldInterceptBypassUrl(null, false));
     }
+
+    @Test
+    public void sanitizesUpstreamResponseMimeTypes() {
+        assertEquals("image/webp", BypassWebViewClient.sanitizeResponseMime("image/webp; charset=utf-8"));
+        assertEquals("application/json", BypassWebViewClient.sanitizeResponseMime(" Application/JSON "));
+        assertEquals("application/octet-stream", BypassWebViewClient.sanitizeResponseMime(null));
+        assertEquals("application/octet-stream", BypassWebViewClient.sanitizeResponseMime(""));
+        assertEquals("application/octet-stream", BypassWebViewClient.sanitizeResponseMime("image/webp\r\nX-Evil: 1"));
+        assertEquals("application/octet-stream", BypassWebViewClient.sanitizeResponseMime("notamimetype"));
+        assertEquals("application/octet-stream", BypassWebViewClient.sanitizeResponseMime("a/b/c"));
+    }
+
+    @Test
+    public void dropsProxySpoofingHeaders() {
+        Map<String, String> req = new HashMap<>();
+        req.put("Cookie2", "a=1");
+        req.put("CF-Connecting-IP", "1.2.3.4");
+        req.put("True-Client-IP", "1.2.3.4");
+        req.put("X-Client-IP", "1.2.3.4");
+        req.put("X-Originating-IP", "1.2.3.4");
+        req.put("X-Cluster-Client-IP", "1.2.3.4");
+        req.put("Via", "1.1 proxy");
+        req.put("Range", "bytes=0-1");
+        Map<String, String> out = BypassWebViewClient.buildUpstreamHeaders(req);
+        assertEquals("bytes=0-1", out.get("Range"));
+        assertFalse(out.containsKey("Cookie2"));
+        assertFalse(out.containsKey("CF-Connecting-IP"));
+        assertFalse(out.containsKey("True-Client-IP"));
+        assertFalse(out.containsKey("X-Client-IP"));
+        assertFalse(out.containsKey("X-Originating-IP"));
+        assertFalse(out.containsKey("X-Cluster-Client-IP"));
+        assertFalse(out.containsKey("Via"));
+    }
 }

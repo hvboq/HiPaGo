@@ -34,10 +34,12 @@ import java.io.InputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.security.MessageDigest;
 import java.util.LinkedHashSet;
 import java.util.Locale;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * Capacitor plugin for in-app APK update.
@@ -67,6 +69,8 @@ public class UpdaterPlugin extends Plugin {
     private static final String RELEASE_REPO = "HiPaGo";
     private static final int MAX_RELEASE_METADATA_BYTES = 512 * 1024;
     private static final int MAX_API_REDIRECTS = 3;
+    static final long MAX_APK_BYTES = 250L * 1024L * 1024L;
+    private final AtomicBoolean installInProgress = new AtomicBoolean(false);
 
     @PluginMethod
     public void check(PluginCall call) {
@@ -106,7 +110,7 @@ public class UpdaterPlugin extends Plugin {
                         code = conn.getResponseCode();
                         if (code == 301 || code == 302 || code == 303 || code == 307 || code == 308) {
                             String location = conn.getHeaderField("Location");
-                            if (location == null || location.isEmpty()) {
+                            if (location == null || location.isEmpty() || containsControlChar(location)) {
                                 throw new IOException("GitHub release redirect missing Location header");
                             }
                             currentUrl = new URL(url, location).toString();
@@ -185,6 +189,12 @@ public class UpdaterPlugin extends Plugin {
             return;
         }
         final Context ctx = getContext();
+        final Context appCtx = ctx.getApplicationContext();
+        if (!installInProgress.compareAndSet(false, true)) {
+            call.reject("an update download is already in progress");
+            return;
+        }
+        boolean receiverRegistered = false;
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
                     && !ctx.getPackageManager().canRequestPackageInstalls()) {
@@ -195,7 +205,7 @@ public class UpdaterPlugin extends Plugin {
                 return;
             }
 
-            File dlDir = ctx.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS);
+            File dlDir = appCtx.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS);
             if (dlDir == null) {
                 call.reject("external files dir unavailable");
                 return;
@@ -215,7 +225,7 @@ public class UpdaterPlugin extends Plugin {
             req.setDestinationUri(Uri.fromFile(apkFile));
             req.setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE);
 
-            DownloadManager dm = (DownloadManager) ctx.getSystemService(Context.DOWNLOAD_SERVICE);
+            DownloadManager dm = (DownloadManager) appCtx.getSystemService(Context.DOWNLOAD_SERVICE);
             if (dm == null) {
                 call.reject("DownloadManager unavailable");
                 return;
@@ -225,8 +235,7 @@ public class UpdaterPlugin extends Plugin {
             // Surface download progress to the JS layer so the in-app banner /
             // settings card show a moving bar instead of a frozen 0%.
             // DownloadManager has no progress callback, so poll it.
-            startProgressPolling(dm, downloadId);
-
+            final java.util.concurrent.atomic.AtomicBoolean finished = new java.util.concurrent.atomic.AtomicBoolean(false);
             final BroadcastReceiver onComplete = new BroadcastReceiver() {
                 @Override
                 public void onReceive(Context c, Intent i) {
@@ -238,50 +247,57 @@ public class UpdaterPlugin extends Plugin {
                     if (!isTerminalDownloadStatus(status)) {
                         return;
                     }
+                    if (!finished.compareAndSet(false, true)) {
+                        return;
+                    }
                     try {
-                        ctx.unregisterReceiver(this);
+                        appCtx.unregisterReceiver(this);
                     } catch (IllegalArgumentException ignored) {
                         // Already unregistered; safe to ignore.
                     }
 
-                    if (status != DownloadManager.STATUS_SUCCESSFUL) {
-                        removeStaleApk(apkFile);
-                        call.reject("download failed");
-                        return;
-                    }
-
-                    if (!apkFile.exists() || apkFile.length() <= 0) {
-                        removeStaleApk(apkFile);
-                        call.reject("downloaded APK missing or empty");
-                        return;
-                    }
                     try {
-                        validateDownloadedApk(ctx, apkFile, expectedVersion);
-                    } catch (Exception invalidApk) {
-                        removeStaleApk(apkFile);
-                        call.reject(
-                                "downloaded APK validation failed: " + invalidApk.getMessage(),
-                                invalidApk
-                        );
-                        return;
-                    }
+                        if (status != DownloadManager.STATUS_SUCCESSFUL) {
+                            removeStaleApk(apkFile);
+                            call.reject("download failed");
+                            return;
+                        }
 
-                    Uri apkUri = FileProvider.getUriForFile(
-                            ctx,
-                            ctx.getPackageName() + ".fileprovider",
-                            apkFile);
-                    Intent install = new Intent(Intent.ACTION_VIEW);
-                    install.setDataAndType(apkUri, "application/vnd.android.package-archive");
-                    install.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION
-                            | Intent.FLAG_ACTIVITY_NEW_TASK);
-                    try {
-                        ctx.startActivity(install);
-                        JSObject ret = new JSObject();
-                        ret.put("status", "installer_started");
-                        call.resolve(ret);
-                    } catch (Exception e) {
-                        call.reject("installer launch failed: "
-                                + (e.getMessage() != null ? e.getMessage() : e.toString()), e);
+                        if (!apkFile.exists() || !isAllowedApkSize(apkFile.length())) {
+                            removeStaleApk(apkFile);
+                            call.reject("downloaded APK missing, empty, or too large");
+                            return;
+                        }
+                        try {
+                            validateDownloadedApk(appCtx, apkFile, expectedVersion);
+                        } catch (Exception invalidApk) {
+                            removeStaleApk(apkFile);
+                            call.reject(
+                                    "downloaded APK validation failed: " + invalidApk.getMessage(),
+                                    invalidApk
+                            );
+                            return;
+                        }
+
+                        Uri apkUri = FileProvider.getUriForFile(
+                                appCtx,
+                                appCtx.getPackageName() + ".fileprovider",
+                                apkFile);
+                        Intent install = new Intent(Intent.ACTION_VIEW);
+                        install.setDataAndType(apkUri, "application/vnd.android.package-archive");
+                        install.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION
+                                | Intent.FLAG_ACTIVITY_NEW_TASK);
+                        try {
+                            appCtx.startActivity(install);
+                            JSObject ret = new JSObject();
+                            ret.put("status", "installer_started");
+                            call.resolve(ret);
+                        } catch (Exception e) {
+                            call.reject("installer launch failed: "
+                                    + (e.getMessage() != null ? e.getMessage() : e.toString()), e);
+                        }
+                    } finally {
+                        installInProgress.set(false);
                     }
                 }
             };
@@ -289,9 +305,28 @@ public class UpdaterPlugin extends Plugin {
             // Android 14 (API 34) tightens runtime-receiver rules; the
             // ContextCompat overload picks the right flag per API level
             // for receivers listening to system broadcasts.
-            ContextCompat.registerReceiver(ctx, onComplete, filter, ContextCompat.RECEIVER_EXPORTED);
+            ContextCompat.registerReceiver(appCtx, onComplete, filter, ContextCompat.RECEIVER_EXPORTED);
+            receiverRegistered = true;
+
+            startProgressPolling(dm, downloadId, reason -> {
+                if (!finished.compareAndSet(false, true)) {
+                    return;
+                }
+                try {
+                    appCtx.unregisterReceiver(onComplete);
+                } catch (IllegalArgumentException ignored) {
+                    // Already unregistered; safe to ignore.
+                }
+                removeStaleApk(apkFile);
+                installInProgress.set(false);
+                call.reject(reason);
+            });
         } catch (Exception e) {
             call.reject("install failed: " + (e.getMessage() != null ? e.getMessage() : e.toString()), e);
+        } finally {
+            if (!receiverRegistered) {
+                installInProgress.set(false);
+            }
         }
     }
 
@@ -302,7 +337,15 @@ public class UpdaterPlugin extends Plugin {
      * only way to drive the in-app progress bar. The thread ends on its own when
      * the download succeeds, fails, or its row disappears — no cancel plumbing.
      */
-    private void startProgressPolling(final DownloadManager dm, final long downloadId) {
+    private interface InstallAbortCallback {
+        void onAbort(String reason);
+    }
+
+    private void startProgressPolling(
+            final DownloadManager dm,
+            final long downloadId,
+            final InstallAbortCallback onAbort
+    ) {
         new Thread(() -> {
             while (true) {
                 int status = -1;
@@ -311,6 +354,7 @@ public class UpdaterPlugin extends Plugin {
                 DownloadManager.Query q = new DownloadManager.Query().setFilterById(downloadId);
                 try (Cursor c = dm.query(q)) {
                     if (c == null || !c.moveToFirst()) {
+                        onAbort.onAbort("download cancelled or removed");
                         return; // row gone — nothing left to report
                     }
                     int si = c.getColumnIndex(DownloadManager.COLUMN_STATUS);
@@ -320,6 +364,7 @@ public class UpdaterPlugin extends Plugin {
                     if (bi >= 0) soFar = c.getLong(bi);
                     if (ti >= 0) total = c.getLong(ti);
                 } catch (Exception e) {
+                    onAbort.onAbort("download status check failed");
                     return;
                 }
 
@@ -333,6 +378,11 @@ public class UpdaterPlugin extends Plugin {
                 // Only report a real percentage when the server gave a total
                 // length; otherwise leave the UI in its indeterminate state
                 // instead of showing a false number.
+                if (total > MAX_APK_BYTES || soFar > MAX_APK_BYTES) {
+                    dm.remove(downloadId);
+                    onAbort.onAbort("downloaded APK exceeded maximum allowed size");
+                    return;
+                }
                 if (total > 0 && soFar >= 0) {
                     long pct = (soFar * 100L) / total;
                     emitProgress((int) Math.max(0, Math.min(100, pct)));
@@ -429,9 +479,29 @@ public class UpdaterPlugin extends Plugin {
         return null;
     }
 
+    static boolean isAllowedApkSize(long sizeBytes) {
+        return sizeBytes > 0 && sizeBytes <= MAX_APK_BYTES;
+    }
+
     static boolean removeStaleApk(File apkFile) {
-        return apkFile != null
-                && (!apkFile.exists() || (apkFile.delete() && !apkFile.exists()));
+        if (apkFile == null) {
+            return false;
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
+                && Files.isSymbolicLink(apkFile.toPath())) {
+            return apkFile.delete() && !Files.isSymbolicLink(apkFile.toPath());
+        }
+        return !apkFile.exists() || (apkFile.delete() && !apkFile.exists());
+    }
+
+    private static boolean containsControlChar(String value) {
+        for (int i = 0; i < value.length(); i++) {
+            char c = value.charAt(i);
+            if (c < 0x20 || c >= 0x7f) {
+                return true;
+            }
+        }
+        return false;
     }
 
     @SuppressWarnings("deprecation")

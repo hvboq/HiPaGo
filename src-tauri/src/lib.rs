@@ -11,12 +11,14 @@ use tokio::sync::OnceCell;
 use url::Url;
 
 const MAX_PENDING_ZIP_EXPORTS: usize = 8;
+const MAX_ZIP_EXPORT_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 
 static CLIENT: OnceCell<bypass_core::BypassClient> = OnceCell::const_new();
 
 struct PendingZipExport {
     staged: tempfile::NamedTempFile,
     destination: PathBuf,
+    bytes_written: u64,
 }
 
 #[derive(Default)]
@@ -63,6 +65,22 @@ fn validate_bypass_url(raw_url: &str) -> Result<(), String> {
     Ok(())
 }
 
+fn is_valid_dns_hostname(hostname: &str) -> bool {
+    if hostname.is_empty() || hostname.len() > 253 {
+        return false;
+    }
+    hostname.split('.').all(|label| {
+        let bytes = label.as_bytes();
+        !bytes.is_empty()
+            && bytes.len() <= 63
+            && bytes[0].is_ascii_alphanumeric()
+            && bytes[bytes.len() - 1].is_ascii_alphanumeric()
+            && bytes
+                .iter()
+                .all(|byte| byte.is_ascii_alphanumeric() || *byte == b'-')
+    })
+}
+
 fn is_allowed_bypass_host(host: &str) -> bool {
     if host == "hitomi.la" || host == "tagindex.hitomi.la" {
         return true;
@@ -70,7 +88,7 @@ fn is_allowed_bypass_host(host: &str) -> bool {
     let Some(sub) = host.strip_suffix(".gold-usergeneratedcontent.net") else {
         return false;
     };
-    !sub.is_empty() && !sub.starts_with('.') && !sub.ends_with('.') && !sub.contains("..")
+    !sub.is_empty() && is_valid_dns_hostname(host)
 }
 
 fn has_disallowed_control_char(value: &str) -> bool {
@@ -147,6 +165,15 @@ fn validate_cache_key(cache_key: &str) -> Result<(), String> {
     Ok(())
 }
 
+fn reject_symlink(path: &Path, label: &str) -> Result<(), String> {
+    if let Ok(meta) = std::fs::symlink_metadata(path) {
+        if meta.file_type().is_symlink() {
+            return Err(format!("{label} must not be a symlink."));
+        }
+    }
+    Ok(())
+}
+
 fn image_cache_path(app: &tauri::AppHandle, cache_key: &str) -> Result<PathBuf, String> {
     validate_cache_key(cache_key)?;
     let root = app
@@ -154,7 +181,43 @@ fn image_cache_path(app: &tauri::AppHandle, cache_key: &str) -> Result<PathBuf, 
         .app_cache_dir()
         .map_err(|e| format!("Failed to resolve the app cache directory: {e}"))?
         .join("image-cache");
-    Ok(root.join(cache_key))
+    reject_symlink(&root, "Image cache directory")?;
+    let path = root.join(cache_key);
+    reject_symlink(&path, "Image cache destination")?;
+    Ok(path)
+}
+
+fn normalize_canonical_path(path: PathBuf) -> PathBuf {
+    #[cfg(windows)]
+    {
+        if let Some(raw) = path.to_str() {
+            if let Some(unc) = raw.strip_prefix(r"\\?\UNC\") {
+                return PathBuf::from(format!(r"\\{unc}"));
+            }
+            if let Some(drive) = raw.strip_prefix(r"\\?\") {
+                return PathBuf::from(drive);
+            }
+        }
+    }
+    path
+}
+
+fn canonical_zip_destination(destination: &Path) -> Result<PathBuf, String> {
+    validate_zip_destination(destination)?;
+    let parent = destination
+        .parent()
+        .filter(|path| !path.as_os_str().is_empty())
+        .ok_or_else(|| "ZIP export destination has no parent directory.".to_string())?;
+    let file_name = destination
+        .file_name()
+        .ok_or_else(|| "ZIP export destination must include a file name.".to_string())?;
+    let canonical_parent = normalize_canonical_path(
+        std::fs::canonicalize(parent)
+            .map_err(|e| format!("Failed to resolve ZIP export directory: {e}"))?,
+    );
+    let canonical_destination = canonical_parent.join(file_name);
+    reject_symlink(&canonical_destination, "ZIP export destination")?;
+    Ok(canonical_destination)
 }
 
 fn validate_zip_destination(destination: &Path) -> Result<(), String> {
@@ -167,15 +230,12 @@ fn validate_zip_destination(destination: &Path) -> Result<(), String> {
     {
         return Err("ZIP export destination must not contain parent directory traversal.".into());
     }
-    if let Ok(meta) = std::fs::symlink_metadata(destination) {
-        if meta.file_type().is_symlink() {
-            return Err("ZIP export destination must not be a symlink.".into());
-        }
-    }
+    reject_symlink(destination, "ZIP export destination")?;
     Ok(())
 }
 
 fn commit_staged_zip(staged: tempfile::NamedTempFile, destination: &Path) -> Result<(), String> {
+    validate_zip_destination(destination)?;
     staged
         .as_file()
         .sync_all()
@@ -260,7 +320,10 @@ async fn begin_zip_export(app: tauri::AppHandle, destination: String) -> Result<
         if !app.fs_scope().is_allowed(&destination) {
             return Err("ZIP export destination is outside the approved file scope.".into());
         }
-        validate_zip_destination(&destination)?;
+        let destination = canonical_zip_destination(&destination)?;
+        if !app.fs_scope().is_allowed(&destination) {
+            return Err("ZIP export destination is outside the approved file scope.".into());
+        }
         let state = app.state::<ZipExportState>();
         {
             let pending = state
@@ -293,6 +356,7 @@ async fn begin_zip_export(app: tauri::AppHandle, destination: String) -> Result<
             PendingZipExport {
                 staged,
                 destination,
+                bytes_written: 0,
             },
         );
         Ok(export_id)
@@ -315,11 +379,19 @@ async fn write_zip_export(
         let export = pending
             .get_mut(&export_id)
             .ok_or_else(|| "ZIP export is no longer active.".to_string())?;
+        let next_total = export
+            .bytes_written
+            .checked_add(data.len() as u64)
+            .ok_or_else(|| "ZIP export size overflowed.".to_string())?;
+        if next_total > MAX_ZIP_EXPORT_BYTES {
+            return Err("ZIP export exceeded maximum allowed size.".into());
+        }
         export
             .staged
             .as_file_mut()
             .write_all(&data)
             .map_err(|e| format!("Failed to write ZIP export: {e}"))?;
+        export.bytes_written = next_total;
         Ok(data.len())
     })
     .await
@@ -388,6 +460,9 @@ mod tests {
             "https://.gold-usergeneratedcontent.net/",
             "https://a..gold-usergeneratedcontent.net/",
             "https://.a.gold-usergeneratedcontent.net/",
+            "https://-bad.gold-usergeneratedcontent.net/",
+            "https://bad-.gold-usergeneratedcontent.net/",
+            "https://a_b.gold-usergeneratedcontent.net/",
             "https://evilgold-usergeneratedcontent.net/",
             "https://gold-usergeneratedcontent.net.evil.example/",
             "https://user@hitomi.la/",
@@ -436,6 +511,10 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let valid = dir.path().join("gallery.zip");
         assert!(validate_zip_destination(&valid).is_ok());
+
+        let canonical = super::canonical_zip_destination(&valid).unwrap();
+        assert!(canonical.is_absolute());
+        assert_eq!(canonical.file_name(), valid.file_name());
 
         assert!(validate_zip_destination(std::path::Path::new("relative/gallery.zip")).is_err());
         let traversal = dir.path().join("..").join("gallery.zip");

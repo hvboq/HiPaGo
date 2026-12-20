@@ -53,6 +53,11 @@ final class NativeRequestPolicy {
             "^/VTSB/HiPaGo/releases/download/v(" + STABLE_VERSION.pattern() + ")/"
                     + "HiPaGo_\\1_android_universal\\.apk$"
     );
+    private static final Pattern GITHUB_API_RELEASE_PATH = Pattern.compile(
+            "^/(?:repos/VTSB/HiPaGo|repositories/[0-9]+)/releases/latest$"
+    );
+    private static final int MAX_DNS_HOSTNAME_LENGTH = 253;
+    private static final int MAX_DNS_LABEL_LENGTH = 63;
 
     private NativeRequestPolicy() {}
 
@@ -73,10 +78,34 @@ final class NativeRequestPolicy {
             return false;
         }
         String sub = host.substring(0, host.length() - suffix.length());
-        return !sub.isEmpty()
-                && !sub.startsWith(".")
-                && !sub.endsWith(".")
-                && !sub.contains("..");
+        return !sub.isEmpty() && isValidDnsHostname(host);
+    }
+
+    private static boolean isValidDnsHostname(String hostname) {
+        if (hostname == null || hostname.isEmpty() || hostname.length() > MAX_DNS_HOSTNAME_LENGTH) {
+            return false;
+        }
+        String[] labels = hostname.split("\\.", -1);
+        for (String label : labels) {
+            if (label.isEmpty() || label.length() > MAX_DNS_LABEL_LENGTH) {
+                return false;
+            }
+            if (!isAsciiAlphaNum(label.charAt(0))
+                    || !isAsciiAlphaNum(label.charAt(label.length() - 1))) {
+                return false;
+            }
+            for (int i = 0; i < label.length(); i++) {
+                char c = label.charAt(i);
+                if (!isAsciiAlphaNum(c) && c != '-') {
+                    return false;
+                }
+            }
+        }
+        return true;
+    }
+
+    private static boolean isAsciiAlphaNum(char c) {
+        return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9');
     }
 
     static void requireAllowedGitHubApiUrl(String rawUrl) {
@@ -84,6 +113,13 @@ final class NativeRequestPolicy {
         String host = normalizedHost(uri, "GitHub API URL");
         if (!host.equals("api.github.com")) {
             throw new IllegalArgumentException("GitHub API URL host is not allowed: " + host);
+        }
+        if (uri.getRawQuery() != null) {
+            throw new IllegalArgumentException("GitHub API URL must not contain a query string.");
+        }
+        String rawPath = uri.getRawPath();
+        if (rawPath == null || !GITHUB_API_RELEASE_PATH.matcher(rawPath).matches()) {
+            throw new IllegalArgumentException("GitHub API URL path is not allowed: " + rawPath);
         }
     }
 
@@ -276,7 +312,7 @@ final class NativeRequestPolicy {
     private static boolean containsControlChar(String value) {
         for (int i = 0; i < value.length(); i++) {
             char c = value.charAt(i);
-            if ((c < 0x20 && c != '\t') || c == 0x7f) {
+            if ((c < 0x20 && c != '\t') || c >= 0x7f) {
                 return true;
             }
         }

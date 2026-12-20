@@ -16,7 +16,7 @@ if (-not (Test-Path -LiteralPath $BundleRoot -PathType Container)) {
   throw "Tauri bundle directory was not found: $BundleRoot"
 }
 
-$provider = Get-HipagoRequiredEnvironmentVariable 'HIPAGO_WINDOWS_SIGNING_PROVIDER'
+$provider = (Get-HipagoRequiredEnvironmentVariable 'HIPAGO_WINDOWS_SIGNING_PROVIDER').Trim().ToLowerInvariant()
 if ($provider -notin @('certificate-store', 'azure-artifact-signing')) {
   throw "Unsupported HIPAGO_WINDOWS_SIGNING_PROVIDER '$provider'."
 }

@@ -66,6 +66,8 @@ public class DownloadWorkerPlugin extends Plugin {
     private static final String PREFS = "hipago_download_worker";
     private static final String KEY_NETWORK_CONSTRAINT_VERSION = "network_constraint_version";
     private static final int NETWORK_CONSTRAINT_CONNECTED_VERSION = 2;
+    static final int MAX_WORK_ORDER_BYTES = 16 * 1024 * 1024;
+    static final int MAX_PROGRESS_BYTES = 64 * 1024;
 
     enum WorkOrderPublication {
         PUBLISH,
@@ -214,15 +216,31 @@ public class DownloadWorkerPlugin extends Plugin {
             return ret;
         }
         try {
-            byte[] bytes = new byte[(int) f.length()];
+            if (!f.isFile()) {
+                ret.put("current", JSObject.NULL);
+                ret.put("unknown", true);
+                return ret;
+            }
+            long length = f.length();
+            if (length <= 0 || length > MAX_PROGRESS_BYTES) {
+                ret.put("current", JSObject.NULL);
+                ret.put("unknown", true);
+                return ret;
+            }
+            byte[] bytes = new byte[(int) length];
             try (FileInputStream fis = new FileInputStream(f)) {
                 int off = 0;
                 int n;
                 while (off < bytes.length && (n = fis.read(bytes, off, bytes.length - off)) != -1) {
                     off += n;
                 }
+                if (off != bytes.length || fis.read() != -1) {
+                    ret.put("current", JSObject.NULL);
+                    ret.put("unknown", true);
+                    return ret;
+                }
             }
-            JSONObject obj = new JSONObject(new String(bytes, "UTF-8"));
+            JSONObject obj = new JSONObject(new String(bytes, StandardCharsets.UTF_8));
             String actualRunId = obj.optString("runId", null);
             if (!NativeDownloadRun.isValidRunId(actualRunId)) {
                 ret.put("current", JSObject.NULL);
@@ -496,7 +514,7 @@ public class DownloadWorkerPlugin extends Plugin {
             throw new Exception("state file is not a regular file");
         }
         long length = file.length();
-        if (length <= 0 || length > Integer.MAX_VALUE) {
+        if (length <= 0 || length > MAX_WORK_ORDER_BYTES) {
             throw new Exception("state file length is invalid");
         }
         byte[] bytes = new byte[(int) length];
@@ -567,6 +585,10 @@ public class DownloadWorkerPlugin extends Plugin {
                 return;
             }
             byte[] payloadBytes = json.getBytes(StandardCharsets.UTF_8);
+            if (payloadBytes.length > MAX_WORK_ORDER_BYTES) {
+                call.reject("work-order payload exceeds maximum size");
+                return;
+            }
             synchronized (NativeDownloadRun.lockFor(galleryId)) {
                 File f = orderFile(galleryId);
                 NativeDownloadRun requestedRun = NativeDownloadRun.create(galleryId, runId);
