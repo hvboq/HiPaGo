@@ -1,5 +1,8 @@
 package com.hipago.app;
 
+import android.content.Context;
+import android.os.Build;
+
 import com.getcapacitor.JSObject;
 import com.getcapacitor.Plugin;
 import com.getcapacitor.PluginCall;
@@ -7,11 +10,12 @@ import com.getcapacitor.PluginMethod;
 import com.getcapacitor.annotation.CapacitorPlugin;
 
 import org.json.JSONArray;
-import org.json.JSONObject;
 
 import java.io.File;
-import java.util.HashMap;
+import java.io.IOException;
+import java.nio.file.Files;
 import java.util.Iterator;
+import java.util.LinkedHashMap;
 import java.util.Map;
 
 import uniffi.bypass.BypassKt;
@@ -82,10 +86,25 @@ public class BypassPlugin extends Plugin {
         try {
             NativeRequestPolicy.requireAllowedBypassUrl(url);
             headers = NativeRequestPolicy.validateHeaders(parseHeaders(call));
+            Context context = getContext();
+            if (context == null || context.getCacheDir() == null) {
+                throw new IllegalStateException("App cache directory is unavailable.");
+            }
             destination = NativeRequestPolicy.resolveImageCacheDestination(
-                    getContext().getCacheDir(),
+                    context.getCacheDir(),
                     path
             );
+            File cacheRoot = destination.getParentFile();
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                if ((cacheRoot != null && Files.isSymbolicLink(cacheRoot.toPath()))
+                        || Files.isSymbolicLink(destination.toPath())) {
+                    throw new SecurityException("Image cache destination must not be a symlink.");
+                }
+            }
+            if (cacheRoot != null && !cacheRoot.exists()
+                    && !cacheRoot.mkdirs() && !cacheRoot.isDirectory()) {
+                throw new IOException("Failed to create image cache directory.");
+            }
         } catch (Exception e) {
             call.reject("Invalid bypass download request: " + e.getMessage(), e);
             return;
@@ -110,13 +129,25 @@ public class BypassPlugin extends Plugin {
     }
 
     private static Map<String, String> parseHeaders(PluginCall call) {
+        JSObject data = call.getData();
         JSObject headersObj = call.getObject("headers", null);
-        if (headersObj == null) return null;
-        Map<String, String> headers = new HashMap<>();
+        if (headersObj == null) {
+            if (data != null && data.has("headers") && !data.isNull("headers")) {
+                throw new IllegalArgumentException("Bypass request headers must be an object.");
+            }
+            return null;
+        }
+        Map<String, String> headers = new LinkedHashMap<>();
         Iterator<String> keys = headersObj.keys();
         while (keys.hasNext()) {
             String key = keys.next();
-            headers.put(key, headersObj.optString(key, ""));
+            Object raw = headersObj.opt(key);
+            if (!(raw instanceof String)) {
+                throw new IllegalArgumentException(
+                        "Bypass request header value must be a string: " + key
+                );
+            }
+            headers.put(key, (String) raw);
         }
         return headers;
     }

@@ -7,6 +7,9 @@ import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
 
 import java.io.File;
+import java.nio.file.FileSystemException;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.LinkedHashMap;
@@ -85,6 +88,7 @@ public class NativeRequestPolicyTest {
         assertInvalidHeaders(singleHeader("Range", "bytes=10-9"));
         assertInvalidHeaders(singleHeader("Range", "bytes=0-"));
         assertInvalidHeaders(singleHeader("Range", "bytes=0-18446744073709551616"));
+        assertInvalidHeaders(singleHeader("Range", "bytes=0-10\n"));
         assertInvalidHeaders(singleHeader("Origin", "https://evil.example"));
         assertInvalidHeaders(singleHeader("Referer", "https://hitomi.la/path"));
         assertInvalidHeaders(singleHeader("User-Agent", "ok\r\nX-Evil: 1"));
@@ -129,7 +133,38 @@ public class NativeRequestPolicyTest {
                 appCache,
                 new File(appCache, "image-cache/bad key.webp").getAbsolutePath()
         );
+        assertInvalidDestination(
+                appCache,
+                new File(appCache, "image-cache").getAbsolutePath()
+                        + File.separator + ".." + File.separator + "image-cache"
+                        + File.separator + "abc_1.webp"
+        );
+        assertInvalidDestination(
+                appCache,
+                new File(appCache, "image-cache").getAbsolutePath() + File.separator
+        );
+        assertInvalidDestination(
+                appCache,
+                new File(new File(appCache, "image-cache"), "abc\0.webp").getAbsolutePath()
+        );
         assertInvalidDestination(appCache, "image-cache/relative.webp");
+
+        File imageCache = new File(appCache, "image-cache");
+        assertTrue(imageCache.mkdirs());
+        File existingDir = new File(imageCache, "dir_entry.webp");
+        assertTrue(existingDir.mkdir());
+        assertInvalidDestination(appCache, existingDir.getAbsolutePath());
+
+        File outside = temp.newFolder("outside");
+        File secretFile = new File(outside, "secret.txt");
+        assertTrue(secretFile.createNewFile());
+        Path symlinkDest = new File(imageCache, "link.webp").toPath();
+        try {
+            Files.createSymbolicLink(symlinkDest, secretFile.toPath());
+            assertInvalidDestination(appCache, symlinkDest.toFile().getAbsolutePath());
+        } catch (UnsupportedOperationException | FileSystemException ignored) {
+            // Unprivileged Windows environments may disallow symlink creation.
+        }
     }
 
     @Test

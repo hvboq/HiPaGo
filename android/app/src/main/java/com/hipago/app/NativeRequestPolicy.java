@@ -45,7 +45,7 @@ final class NativeRequestPolicy {
             ))
     );
 
-    private static final Pattern BYTE_RANGE = Pattern.compile("^bytes=([0-9]+)-([0-9]+)$");
+    private static final Pattern BYTE_RANGE = Pattern.compile("^bytes=([0-9]+)-([0-9]+)\\z");
     private static final Pattern STABLE_VERSION = Pattern.compile(
             "(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)"
     );
@@ -200,19 +200,80 @@ final class NativeRequestPolicy {
         if (appCacheDir == null || requestedPath == null || requestedPath.isEmpty()) {
             throw new IllegalArgumentException("Image cache destination is required.");
         }
+        for (int i = 0; i < requestedPath.length(); i++) {
+            char c = requestedPath.charAt(i);
+            if (c < 0x20 || c == 0x7f) {
+                throw new IllegalArgumentException(
+                        "Image cache destination contains invalid characters."
+                );
+            }
+        }
+        if (requestedPath.endsWith("/") || requestedPath.endsWith("\\")) {
+            throw new IllegalArgumentException(
+                    "Image cache destination must include a valid file name."
+            );
+        }
+        for (String segment : requestedPath.split("[\\\\/]")) {
+            if (segment.equals("..")) {
+                throw new IllegalArgumentException(
+                        "Image cache destination must not contain parent directory traversal."
+                );
+            }
+        }
+
         File requested = new File(requestedPath);
         if (!requested.isAbsolute()) {
             throw new IllegalArgumentException("Image cache destination must be absolute.");
         }
+        String fileName = requested.getName();
+        validateCacheKey(fileName);
+        File requestedParent = requested.getParentFile();
+        if (requestedParent == null) {
+            throw new IllegalArgumentException(
+                    "Image cache destination has no parent directory."
+            );
+        }
 
-        File root = new File(appCacheDir, "image-cache").getCanonicalFile();
-        File destination = requested.getCanonicalFile();
-        File parent = destination.getParentFile();
-        if (parent == null || !parent.equals(root)) {
+        File canonicalAppCache = appCacheDir.getCanonicalFile();
+        File rawImageCacheDir = new File(canonicalAppCache, "image-cache");
+        if (isSymbolicLink(rawImageCacheDir)) {
+            throw new SecurityException("Image cache directory must not be a symlink.");
+        }
+        File canonicalRoot = rawImageCacheDir.getCanonicalFile();
+        if (!canonicalRoot.equals(rawImageCacheDir)) {
+            throw new SecurityException("Image cache directory must not be a symlink.");
+        }
+        if (canonicalRoot.exists() && !canonicalRoot.isDirectory()) {
+            throw new IOException("Image cache path is not a directory.");
+        }
+
+        File canonicalParent = requestedParent.getCanonicalFile();
+        if (!canonicalParent.equals(canonicalRoot)) {
             throw new SecurityException("Image cache destination escapes the cache directory.");
         }
-        validateCacheKey(destination.getName());
-        return destination;
+
+        File resolved = new File(canonicalRoot, fileName);
+        if (isSymbolicLink(resolved)) {
+            throw new SecurityException("Image cache destination must not be a symlink.");
+        }
+        File canonicalResolved = resolved.getCanonicalFile();
+        if (!canonicalResolved.equals(resolved)) {
+            throw new SecurityException("Image cache destination must not be a symlink.");
+        }
+        if (canonicalResolved.isDirectory()) {
+            throw new IllegalArgumentException(
+                    "Image cache destination must not be a directory."
+            );
+        }
+        return canonicalResolved;
+    }
+
+    private static boolean isSymbolicLink(File file) throws IOException {
+        File parent = file.getParentFile();
+        File canonical = parent == null
+                ? file.getCanonicalFile()
+                : new File(parent.getCanonicalFile(), file.getName());
+        return !canonical.getCanonicalFile().equals(canonical);
     }
 
     /**
@@ -277,6 +338,9 @@ final class NativeRequestPolicy {
     private static URI parseHierarchicalHttpsUri(String rawUrl, String label) {
         if (rawUrl == null || rawUrl.isEmpty()) {
             throw new IllegalArgumentException(label + " is required.");
+        }
+        if (containsControlChar(rawUrl)) {
+            throw new IllegalArgumentException(label + " contains invalid characters.");
         }
         final URI uri;
         try {
