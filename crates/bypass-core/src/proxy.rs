@@ -412,7 +412,7 @@ async fn relay_with_fragmentation(
                 target_write.write_all(&buf[..n]).await?;
             }
         }
-        target_write.shutdown().await?;
+        shutdown_ignore_closed(&mut target_write).await?;
         Ok::<(), std::io::Error>(())
     };
 
@@ -432,17 +432,33 @@ async fn relay_with_fragmentation(
             };
             client_write.write_all(&buf[..n]).await?;
         }
-        client_write.shutdown().await?;
+        shutdown_ignore_closed(&mut client_write).await?;
         Ok::<(), std::io::Error>(())
     };
 
-    // Run both directions concurrently
-    tokio::select! {
-        result = client_to_target => { result?; }
-        result = target_to_client => { result?; }
-    }
+    // Run both directions concurrently until both sides reach EOF (bidirectional half-close)
+    tokio::try_join!(client_to_target, target_to_client)?;
 
     Ok(())
+}
+
+async fn shutdown_ignore_closed(
+    writer: &mut (impl AsyncWriteExt + Unpin),
+) -> std::io::Result<()> {
+    match writer.shutdown().await {
+        Ok(()) => Ok(()),
+        Err(e)
+            if matches!(
+                e.kind(),
+                std::io::ErrorKind::NotConnected
+                    | std::io::ErrorKind::BrokenPipe
+                    | std::io::ErrorKind::ConnectionReset
+            ) =>
+        {
+            Ok(())
+        }
+        Err(e) => Err(e),
+    }
 }
 
 fn is_tls_client_hello(buf: &[u8]) -> bool {
@@ -473,5 +489,63 @@ mod tests {
     #[test]
     fn rejects_short_tls_record_headers() {
         assert!(!is_tls_client_hello(&[0x16, 0x03, 0x03, 0x02, 0x00]));
+    }
+
+    #[tokio::test]
+    async fn relay_preserves_server_response_after_client_half_close() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::{TcpListener, TcpStream};
+
+        let client_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let target_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let client_addr = client_listener.local_addr().unwrap();
+        let target_addr = target_listener.local_addr().unwrap();
+
+        let (client_app, proxy_client_res) =
+            tokio::join!(TcpStream::connect(client_addr), client_listener.accept());
+        let mut client_app = client_app.unwrap();
+        let (mut proxy_client, _) = proxy_client_res.unwrap();
+
+        let (proxy_target_res, server_res) =
+            tokio::join!(TcpStream::connect(target_addr), target_listener.accept());
+        let mut proxy_target = proxy_target_res.unwrap();
+        let (mut server_app, _) = server_res.unwrap();
+
+        let relay_task = tokio::spawn(async move {
+            super::relay_with_fragmentation(&mut proxy_client, &mut proxy_target, None)
+                .await
+                .unwrap();
+        });
+
+        let server_task = tokio::spawn(async move {
+            let mut req = Vec::new();
+            server_app.read_to_end(&mut req).await.unwrap();
+            assert_eq!(req, b"GET / HTTP/1.0\r\n\r\n");
+
+            // Give the client->target half-close path time to finish before replying.
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            server_app
+                .write_all(b"HTTP/1.0 200 OK\r\n\r\ncomplete-body")
+                .await
+                .unwrap();
+            server_app.shutdown().await.unwrap();
+        });
+
+        client_app.write_all(b"GET / HTTP/1.0\r\n\r\n").await.unwrap();
+        client_app.shutdown().await.unwrap();
+
+        let mut resp = Vec::new();
+        tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            client_app.read_to_end(&mut resp),
+        )
+        .await
+        .expect("client read should finish")
+        .unwrap();
+
+        server_task.await.unwrap();
+        relay_task.await.unwrap();
+
+        assert_eq!(resp, b"HTTP/1.0 200 OK\r\n\r\ncomplete-body");
     }
 }
