@@ -47,24 +47,58 @@ struct DohAnswer {
     ttl: u64,
 }
 
+type InFlightMap<T> = Arc<std::sync::Mutex<HashMap<String, broadcast::Sender<Result<T, String>>>>>;
+
 /// Thread-safe DoH resolver with caching, in-flight deduplication, and reusable HTTP client.
 #[derive(Clone)]
 pub struct DohResolver {
     cache: Arc<Mutex<HashMap<String, CacheEntry>>>,
     ech_cache: Arc<Mutex<HashMap<String, EchCacheEntry>>>,
-    in_flight: Arc<Mutex<HashMap<String, broadcast::Sender<Result<Vec<String>, String>>>>>,
-    ech_in_flight: Arc<Mutex<HashMap<String, broadcast::Sender<Result<Option<Vec<u8>>, String>>>>>,
+    in_flight: InFlightMap<Vec<String>>,
+    ech_in_flight: InFlightMap<Option<Vec<u8>>>,
     http_client: Arc<rquest::Client>,
     query_slots: Arc<Semaphore>,
 }
 
+struct InFlightGuard<T> {
+    map: InFlightMap<T>,
+    key: String,
+    tx: Option<broadcast::Sender<Result<T, String>>>,
+}
+
+impl<T: Clone> InFlightGuard<T> {
+    fn complete(mut self, result: Result<T, String>) {
+        // Remove before broadcasting: a late caller must not subscribe after
+        // the one-shot result was already sent.
+        {
+            let mut in_flight = self.map.lock().unwrap_or_else(|e| e.into_inner());
+            in_flight.remove(&self.key);
+        }
+        if let Some(tx) = self.tx.take() {
+            let _ = tx.send(result);
+        }
+    }
+}
+
+impl<T> Drop for InFlightGuard<T> {
+    fn drop(&mut self) {
+        if let Some(tx) = self.tx.take() {
+            {
+                let mut in_flight = self.map.lock().unwrap_or_else(|e| e.into_inner());
+                in_flight.remove(&self.key);
+            }
+            drop(tx);
+        }
+    }
+}
+
 enum ResolveRole {
-    Leader(broadcast::Sender<Result<Vec<String>, String>>),
+    Leader(InFlightGuard<Vec<String>>),
     Follower(broadcast::Receiver<Result<Vec<String>, String>>),
 }
 
 enum EchResolveRole {
-    Leader(broadcast::Sender<Result<Option<Vec<u8>>, String>>),
+    Leader(InFlightGuard<Option<Vec<u8>>>),
     Follower(broadcast::Receiver<Result<Option<Vec<u8>>, String>>),
 }
 
@@ -81,8 +115,8 @@ impl DohResolver {
         Self {
             cache: Arc::new(Mutex::new(HashMap::new())),
             ech_cache: Arc::new(Mutex::new(HashMap::new())),
-            in_flight: Arc::new(Mutex::new(HashMap::new())),
-            ech_in_flight: Arc::new(Mutex::new(HashMap::new())),
+            in_flight: Arc::new(std::sync::Mutex::new(HashMap::new())),
+            ech_in_flight: Arc::new(std::sync::Mutex::new(HashMap::new())),
             http_client: Arc::new(client),
             query_slots: Arc::new(Semaphore::new(MAX_DOH_QUERIES)),
         }
@@ -101,6 +135,21 @@ impl DohResolver {
     /// Resolve a hostname to all A records returned by DoH.
     /// Uses caching with TTL and in-flight deduplication.
     pub async fn resolve_all(&self, hostname: &str) -> Result<Vec<String>, BypassError> {
+        self.resolve_all_with(hostname, |host| async move {
+            self.fetch_from_doh(&host).await
+        })
+        .await
+    }
+
+    async fn resolve_all_with<F, Fut>(
+        &self,
+        hostname: &str,
+        fetch: F,
+    ) -> Result<Vec<String>, BypassError>
+    where
+        F: FnOnce(String) -> Fut,
+        Fut: std::future::Future<Output = Result<(Vec<String>, Duration), BypassError>>,
+    {
         let hostname = normalize_hostname(hostname);
         if !crate::is_valid_dns_hostname(&hostname) {
             return Err(BypassError::DohError(
@@ -119,17 +168,21 @@ impl DohResolver {
         }
 
         let role = {
-            let mut in_flight = self.in_flight.lock().await;
+            let mut in_flight = self.in_flight.lock().unwrap_or_else(|e| e.into_inner());
             if let Some(tx) = in_flight.get(&hostname) {
                 ResolveRole::Follower(tx.subscribe())
             } else {
                 let (tx, _) = broadcast::channel::<Result<Vec<String>, String>>(1);
                 in_flight.insert(hostname.clone(), tx.clone());
-                ResolveRole::Leader(tx)
+                ResolveRole::Leader(InFlightGuard {
+                    map: Arc::clone(&self.in_flight),
+                    key: hostname.clone(),
+                    tx: Some(tx),
+                })
             }
         };
 
-        let tx = match role {
+        let guard = match role {
             ResolveRole::Follower(mut rx) => {
                 let result = rx
                     .recv()
@@ -137,11 +190,11 @@ impl DohResolver {
                     .map_err(|e| BypassError::DohError(format!("In-flight recv failed: {e}")))?;
                 return result.map_err(BypassError::DohError);
             }
-            ResolveRole::Leader(tx) => tx,
+            ResolveRole::Leader(guard) => guard,
         };
 
         // Perform the actual resolution
-        let result = self.fetch_from_doh(&hostname).await;
+        let result = fetch(hostname.clone()).await;
 
         // Cache on success
         if let Ok((ref ips, ref ttl)) = result {
@@ -155,19 +208,12 @@ impl DohResolver {
             );
         }
 
-        // Remove before broadcasting: a late caller must not subscribe after
-        // the one-shot result was already sent.
-        {
-            let mut in_flight = self.in_flight.lock().await;
-            in_flight.remove(&hostname);
-        }
-
-        // Broadcast result to all waiters
+        // Remove before broadcasting and wake all waiters.
         let broadcast_result = match &result {
             Ok((ips, _)) => Ok(ips.clone()),
             Err(e) => Err(e.to_string()),
         };
-        let _ = tx.send(broadcast_result);
+        guard.complete(broadcast_result);
 
         result.map(|(ips, _)| ips)
     }
@@ -177,6 +223,21 @@ impl DohResolver {
     /// The ECH transport applies this config list directly through rustls.
     /// Callers that stay on `rquest` only get ECH GREASE.
     pub async fn resolve_ech_config(&self, hostname: &str) -> Result<Option<Vec<u8>>, BypassError> {
+        self.resolve_ech_config_with(hostname, |host| async move {
+            self.fetch_ech_from_doh(&host).await
+        })
+        .await
+    }
+
+    async fn resolve_ech_config_with<F, Fut>(
+        &self,
+        hostname: &str,
+        fetch: F,
+    ) -> Result<Option<Vec<u8>>, BypassError>
+    where
+        F: FnOnce(String) -> Fut,
+        Fut: std::future::Future<Output = Result<(Option<Vec<u8>>, Duration), BypassError>>,
+    {
         let hostname = normalize_hostname(hostname);
         if !crate::is_valid_dns_hostname(&hostname) {
             return Err(BypassError::DohError(
@@ -194,27 +255,31 @@ impl DohResolver {
         }
 
         let role = {
-            let mut in_flight = self.ech_in_flight.lock().await;
+            let mut in_flight = self.ech_in_flight.lock().unwrap_or_else(|e| e.into_inner());
             if let Some(tx) = in_flight.get(&hostname) {
                 EchResolveRole::Follower(tx.subscribe())
             } else {
                 let (tx, _) = broadcast::channel::<Result<Option<Vec<u8>>, String>>(1);
                 in_flight.insert(hostname.clone(), tx.clone());
-                EchResolveRole::Leader(tx)
+                EchResolveRole::Leader(InFlightGuard {
+                    map: Arc::clone(&self.ech_in_flight),
+                    key: hostname.clone(),
+                    tx: Some(tx),
+                })
             }
         };
 
-        let tx = match role {
+        let guard = match role {
             EchResolveRole::Follower(mut rx) => {
                 let result = rx.recv().await.map_err(|e| {
                     BypassError::DohError(format!("ECH in-flight recv failed: {e}"))
                 })?;
                 return result.map_err(BypassError::DohError);
             }
-            EchResolveRole::Leader(tx) => tx,
+            EchResolveRole::Leader(guard) => guard,
         };
 
-        let result = self.fetch_ech_from_doh(&hostname).await;
+        let result = fetch(hostname.clone()).await;
 
         if let Ok((ref config_list, ref ttl)) = result {
             let mut cache = self.ech_cache.lock().await;
@@ -227,16 +292,11 @@ impl DohResolver {
             );
         }
 
-        {
-            let mut in_flight = self.ech_in_flight.lock().await;
-            in_flight.remove(&hostname);
-        }
-
         let broadcast_result = match &result {
             Ok((config_list, _)) => Ok(config_list.clone()),
             Err(e) => Err(e.to_string()),
         };
-        let _ = tx.send(broadcast_result);
+        guard.complete(broadcast_result);
 
         result.map(|(config_list, _)| config_list)
     }
@@ -676,5 +736,117 @@ mod tests {
         assert!(resolver.resolve_all("evil.com&type=TXT").await.is_err());
         assert!(resolver.resolve_ech_config("evil.com?x=1").await.is_err());
         assert!(resolver.resolve_all("127.0.0.1").await.is_err());
+    }
+
+    #[tokio::test]
+    async fn cancelled_resolve_all_leader_cleans_up_in_flight_and_unblocks_followers() {
+        use std::sync::Arc;
+        use std::time::Duration;
+        use tokio::sync::Notify;
+
+        let resolver = super::DohResolver::new();
+        let started = Arc::new(Notify::new());
+
+        let leader_resolver = resolver.clone();
+        let leader_started = Arc::clone(&started);
+        let leader = tokio::spawn(async move {
+            leader_resolver
+                .resolve_all_with("cancel-test.example", |_| async move {
+                    leader_started.notify_one();
+                    std::future::pending().await
+                })
+                .await
+        });
+
+        started.notified().await;
+
+        let follower_resolver = resolver.clone();
+        let follower = tokio::spawn(async move {
+            follower_resolver
+                .resolve_all_with("cancel-test.example", |_| async {
+                    panic!("follower should subscribe to active leader instead of fetching")
+                })
+                .await
+        });
+        tokio::time::sleep(Duration::from_millis(20)).await;
+
+        leader.abort();
+        let _ = leader.await;
+
+        let follower_result = tokio::time::timeout(Duration::from_millis(300), follower)
+            .await
+            .expect("follower must not deadlock after leader cancellation")
+            .expect("follower task should not panic");
+        assert!(
+            follower_result.is_err(),
+            "follower should receive an error when leader is cancelled"
+        );
+
+        let retry = tokio::time::timeout(
+            Duration::from_millis(300),
+            resolver.resolve_all_with("cancel-test.example", |_| async {
+                Ok((vec!["93.184.216.34".to_string()], Duration::from_secs(60)))
+            }),
+        )
+        .await
+        .expect("subsequent resolve_all must not deadlock after leader cancellation")
+        .expect("subsequent resolve_all should succeed");
+        assert_eq!(retry, vec!["93.184.216.34".to_string()]);
+    }
+
+    #[tokio::test]
+    async fn cancelled_resolve_ech_config_leader_cleans_up_in_flight_and_unblocks_followers() {
+        use std::sync::Arc;
+        use std::time::Duration;
+        use tokio::sync::Notify;
+
+        let resolver = super::DohResolver::new();
+        let started = Arc::new(Notify::new());
+
+        let leader_resolver = resolver.clone();
+        let leader_started = Arc::clone(&started);
+        let leader = tokio::spawn(async move {
+            leader_resolver
+                .resolve_ech_config_with("cancel-ech.example", |_| async move {
+                    leader_started.notify_one();
+                    std::future::pending().await
+                })
+                .await
+        });
+
+        started.notified().await;
+
+        let follower_resolver = resolver.clone();
+        let follower = tokio::spawn(async move {
+            follower_resolver
+                .resolve_ech_config_with("cancel-ech.example", |_| async {
+                    panic!("follower should subscribe to active ECH leader instead of fetching")
+                })
+                .await
+        });
+        tokio::time::sleep(Duration::from_millis(20)).await;
+
+        leader.abort();
+        let _ = leader.await;
+
+        let follower_result = tokio::time::timeout(Duration::from_millis(300), follower)
+            .await
+            .expect("ECH follower must not deadlock after leader cancellation")
+            .expect("ECH follower task should not panic");
+        assert!(
+            follower_result.is_err(),
+            "ECH follower should receive an error when leader is cancelled"
+        );
+
+        let retry = tokio::time::timeout(
+            Duration::from_millis(300),
+            resolver.resolve_ech_config_with("cancel-ech.example", |_| async {
+                Ok((Some(vec![1, 2, 3, 4]), Duration::from_secs(60)))
+            }),
+        )
+        .await
+        .expect("subsequent resolve_ech_config must not deadlock after leader cancellation")
+        .expect("subsequent resolve_ech_config should succeed");
+        assert_eq!(retry, Some(vec![1, 2, 3, 4]));
     }
 }

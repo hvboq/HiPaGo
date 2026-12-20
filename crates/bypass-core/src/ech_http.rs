@@ -420,7 +420,7 @@ where
             let header_bytes = &raw[..header_end];
             let initial_body = raw[header_end + 4..].to_vec();
             let (status, headers) = parse_http_head(header_bytes)?;
-            let body_mode = body_mode(&headers)?;
+            let body_mode = body_mode(status, &headers)?;
             return Ok((status, headers, body_mode, initial_body));
         }
 
@@ -471,7 +471,11 @@ fn parse_http_head(header_bytes: &[u8]) -> Result<(u16, HashMap<String, String>)
     Ok((status, headers))
 }
 
-fn body_mode(headers: &HashMap<String, String>) -> Result<BodyMode, BypassError> {
+fn body_mode(status: u16, headers: &HashMap<String, String>) -> Result<BodyMode, BypassError> {
+    if matches!(status, 100..=199 | 204 | 304) {
+        return Ok(BodyMode::Done);
+    }
+
     if headers
         .get("transfer-encoding")
         .is_some_and(|value| value.to_ascii_lowercase().contains("chunked"))
@@ -727,6 +731,20 @@ mod tests {
 
         assert_eq!(parsed.status, 200);
         assert_eq!(parsed.body, b"hello");
+    }
+
+    #[tokio::test]
+    async fn treats_204_and_304_as_bodiless_even_with_content_length() {
+        let not_modified =
+            b"HTTP/1.1 304 Not Modified\r\nContent-Length: 42\r\nETag: \"abc\"\r\n\r\n".to_vec();
+        let parsed = parse_raw_response(not_modified).await.unwrap();
+        assert_eq!(parsed.status, 304);
+        assert!(parsed.body.is_empty());
+
+        let no_content = b"HTTP/1.1 204 No Content\r\nContent-Length: 10\r\n\r\n".to_vec();
+        let parsed = parse_raw_response(no_content).await.unwrap();
+        assert_eq!(parsed.status, 204);
+        assert!(parsed.body.is_empty());
     }
 
     #[test]
