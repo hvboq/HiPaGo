@@ -148,6 +148,7 @@ function decodeManifest(bytes: Uint8Array): string[] {
 const DOWNLOAD_CHECKPOINT_PAGE_INTERVAL = 10;
 const ZIP_EXPORT_READ_CONCURRENCY = 8;
 const SAFE_ZIP_MANIFEST_EXTENSION = /^[A-Za-z0-9]{1,16}$/;
+const TAURI_ZIP_WRITE_CHUNK_BYTES = 256 * 1024;
 
 type ZipWritableFile = {
   write(data: Uint8Array): Promise<number>;
@@ -173,7 +174,15 @@ async function streamStoredGalleryZipToTauri(
   const { invoke } = await import('@tauri-apps/api/core');
   const exportId = await invoke<number>('begin_zip_export', { destination });
   const output: ZipWritableFile = {
-    write: (data) => invoke<number>('write_zip_export', { exportId, data }),
+    write: (data) => {
+      const chunk =
+        data.byteLength > TAURI_ZIP_WRITE_CHUNK_BYTES
+          ? data.subarray(0, TAURI_ZIP_WRITE_CHUNK_BYTES)
+          : data;
+      // Tauri v2 JSON-serializes plain-object invoke args; a Uint8Array becomes
+      // a map ({"0": ...}) that Rust's `Vec<u8>` rejects. Send a bounded array.
+      return invoke<number>('write_zip_export', { exportId, data: Array.from(chunk) });
+    },
   };
   let committed = false;
 

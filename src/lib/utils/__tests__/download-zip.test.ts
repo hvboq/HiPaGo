@@ -1965,8 +1965,14 @@ describe('exportGalleryZip', () => {
         if (command === 'begin_zip_export') return 73;
         if (command === 'write_zip_export') {
           if (options?.writeError) throw options.writeError;
-          const data = args?.data as Uint8Array;
-          nativeChunks.push(data.slice());
+          // Mirror Tauri v2 JSON IPC: plain-object args are JSON-serialized and
+          // Rust's `data: Vec<u8>` rejects a map like {"0": 80, ...}.
+          const serialized = JSON.parse(JSON.stringify(args)) as { data?: unknown };
+          if (!Array.isArray(serialized.data)) {
+            throw new Error('invalid type: map, expected a sequence');
+          }
+          const data = Uint8Array.from(serialized.data as number[]);
+          nativeChunks.push(data);
           return data.byteLength;
         }
         if (command === 'commit_zip_export') {
@@ -2191,6 +2197,35 @@ describe('exportGalleryZip', () => {
     const files = unzipSync(archive);
     expect(files['0001.webp']).toEqual(new Uint8Array([1, 2]));
     expect(files['0002.jpg']).toEqual(new Uint8Array([3, 4, 5]));
+  });
+
+  it('bounds large Tauri ZIP write chunks and serializes bytes as JSON arrays', async () => {
+    vi.stubGlobal('window', { __TAURI_INTERNALS__: {} });
+    const largePage = new Uint8Array(300 * 1024);
+    for (let i = 0; i < largePage.byteLength; i++) largePage[i] = i % 251;
+    await memStore.putImage(43, -1, new TextEncoder().encode(JSON.stringify(['webp'])), 'json');
+    await memStore.putImage(43, 0, largePage, 'webp');
+
+    await expect(exportGalleryZip(43, 'Large Page')).resolves.toBe('saved');
+
+    const writeCalls = nativeZip.invoke.mock.calls.filter(
+      ([command]) => command === 'write_zip_export',
+    );
+    expect(writeCalls.length).toBeGreaterThan(1);
+    for (const [, args] of writeCalls) {
+      const payload = (args as { data: unknown }).data;
+      expect(Array.isArray(payload)).toBe(true);
+      expect((payload as number[]).length).toBeLessThanOrEqual(256 * 1024);
+    }
+
+    const archiveLength = nativeChunks.reduce((total, chunk) => total + chunk.byteLength, 0);
+    const archive = new Uint8Array(archiveLength);
+    let offset = 0;
+    for (const chunk of nativeChunks) {
+      archive.set(chunk, offset);
+      offset += chunk.byteLength;
+    }
+    expect(unzipSync(archive)['0001.webp']).toEqual(largePage);
   });
 
   it('treats cancelling the Tauri save dialog as a no-op', async () => {
