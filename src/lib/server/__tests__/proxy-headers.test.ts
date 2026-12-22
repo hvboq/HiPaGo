@@ -128,4 +128,31 @@ describe('buildProxyUpstreamHeaders', () => {
     expect('proxy-authorization' in out).toBe(false);
     expect(out['range']).toBe('bytes=0-3');
   });
+
+  it('drops Cookie2 and proxy client-IP spoofing headers for parity with Android', () => {
+    const out = buildProxyUpstreamHeaders(
+      new Headers({
+        Cookie2: 'a=1',
+        'CF-Connecting-IP': '1.2.3.4',
+        'True-Client-IP': '1.2.3.4',
+        'X-Client-IP': '1.2.3.4',
+        'X-Originating-IP': '1.2.3.4',
+        'X-Cluster-Client-IP': '1.2.3.4',
+        Via: '1.1 proxy',
+        Range: 'bytes=0-1',
+      }),
+    );
+    for (const k of [
+      'cookie2',
+      'cf-connecting-ip',
+      'true-client-ip',
+      'x-client-ip',
+      'x-originating-ip',
+      'x-cluster-client-ip',
+      'via',
+    ]) {
+      expect(k in out).toBe(false);
+    }
+    expect(out['range']).toBe('bytes=0-1');
+  });
 });

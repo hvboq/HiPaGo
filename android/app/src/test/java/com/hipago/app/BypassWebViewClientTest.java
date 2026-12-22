@@ -256,4 +256,27 @@ public class BypassWebViewClientTest {
         assertFalse(out.containsKey("X-Cluster-Client-IP"));
         assertFalse(out.containsKey("Via"));
     }
+
+    @Test
+    public void normalizesDisallowedWebResourceResponseStatusesTo502() {
+        assertEquals(200, BypassWebViewClient.normalizeWebResourceStatus(200));
+        assertEquals(204, BypassWebViewClient.normalizeWebResourceStatus(204));
+        assertEquals(206, BypassWebViewClient.normalizeWebResourceStatus(206));
+        assertEquals(404, BypassWebViewClient.normalizeWebResourceStatus(404));
+        assertEquals(429, BypassWebViewClient.normalizeWebResourceStatus(429));
+        assertEquals(503, BypassWebViewClient.normalizeWebResourceStatus(503));
+
+        // Android WebResourceResponse.setStatusCodeAndReasonPhrase throws
+        // IllegalArgumentException for [300, 399] (including 304 Not Modified)
+        // and outside [100, 599].
+        assertEquals(502, BypassWebViewClient.normalizeWebResourceStatus(300));
+        assertEquals(502, BypassWebViewClient.normalizeWebResourceStatus(301));
+        assertEquals(502, BypassWebViewClient.normalizeWebResourceStatus(302));
+        assertEquals(502, BypassWebViewClient.normalizeWebResourceStatus(304));
+        assertEquals(502, BypassWebViewClient.normalizeWebResourceStatus(307));
+        assertEquals(502, BypassWebViewClient.normalizeWebResourceStatus(308));
+        assertEquals(502, BypassWebViewClient.normalizeWebResourceStatus(399));
+        assertEquals(502, BypassWebViewClient.normalizeWebResourceStatus(99));
+        assertEquals(502, BypassWebViewClient.normalizeWebResourceStatus(600));
+    }
 }

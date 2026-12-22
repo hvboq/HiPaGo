@@ -46,10 +46,17 @@ const DENY = new Set<string>([
   'accept-encoding',
   // privacy: never leak our-origin cookies or the client IP to the CDN
   'cookie',
+  'cookie2',
   'x-forwarded-for',
   'x-forwarded-host',
   'x-forwarded-proto',
   'x-real-ip',
+  'x-client-ip',
+  'x-originating-ip',
+  'x-cluster-client-ip',
+  'cf-connecting-ip',
+  'true-client-ip',
+  'via',
   'forwarded',
   // hop-by-hop / wrong-host / body framing — forwarding these breaks the request
   'host',
