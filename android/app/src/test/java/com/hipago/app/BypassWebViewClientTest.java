@@ -98,10 +98,27 @@ public class BypassWebViewClientTest {
         Map<String, String> out = BypassWebViewClient.buildUpstreamHeaders(req);
         assertEquals("bytes=2048-4095", out.get("Range"));
         assertEquals("\"etag-lower\"", out.get("If-Range"));
-        assertEquals("\"etag-next\"", out.get("If-None-Match"));
-        assertEquals("Sun, 07 Jun 2026 00:00:00 GMT", out.get("If-Modified-Since"));
         assertFalse(out.containsKey("range"));
         assertFalse(out.containsKey("if-range"));
+        // Dropped on Android because WebResourceResponse rejects 304 Not Modified.
+        assertFalse(out.containsKey("if-none-match"));
+        assertFalse(out.containsKey("If-None-Match"));
+        assertFalse(out.containsKey("if-modified-since"));
+        assertFalse(out.containsKey("If-Modified-Since"));
+    }
+
+    @Test
+    public void dropsConditionalRevalidationHeadersCaseInsensitively() {
+        Map<String, String> req = new HashMap<>();
+        req.put("If-None-Match", "\"etag-title\"");
+        req.put("If-Modified-Since", "Sun, 07 Jun 2026 00:00:00 GMT");
+        req.put("Range", "bytes=0-1");
+        Map<String, String> out = BypassWebViewClient.buildUpstreamHeaders(req);
+        assertFalse(out.containsKey("If-None-Match"));
+        assertFalse(out.containsKey("if-none-match"));
+        assertFalse(out.containsKey("If-Modified-Since"));
+        assertFalse(out.containsKey("if-modified-since"));
+        assertEquals("bytes=0-1", out.get("Range"));
     }
 
     @Test

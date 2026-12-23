@@ -119,8 +119,10 @@ public class BypassWebViewClient extends BridgeWebViewClient {
      * then copy the WebView request headers except transport/privacy headers the
      * native bypass transport must own. The list/search pipeline issues
      * byte-range reads for nozomi pagination and B-tree index nodes. Dropping
-     * {@code Range} or related conditional headers makes upstream return the
-     * wrong bytes, so Android must mirror the web proxy's forward-most contract.
+     * {@code Range} or {@code If-Range} makes upstream return the wrong bytes,
+     * so Android forwards them like the web proxy. {@code If-None-Match} and
+     * {@code If-Modified-Since} are intentionally dropped on Android because
+     * {@link WebResourceResponse} rejects 304 Not Modified (mapped to 502).
      *
      * Package-private + static with no Android dependencies so it is unit
      * testable on the local JVM without Robolectric.
@@ -179,7 +181,13 @@ public class BypassWebViewClient extends BridgeWebViewClient {
             "transfer-encoding",
             "te",
             "upgrade",
-            "content-length"
+            "content-length",
+            // Android-only: WebResourceResponse rejects 3xx (including 304 Not
+            // Modified), so normalizeWebResourceStatus maps them to 502. Drop
+            // cache-revalidation headers here so cached reads receive a 200/206
+            // body instead of 502. Web proxy-headers.ts keeps them for 304.
+            "if-none-match",
+            "if-modified-since"
     ));
 
     private static boolean shouldDropRequestHeader(String key) {
@@ -244,8 +252,6 @@ public class BypassWebViewClient extends BridgeWebViewClient {
         switch (lower) {
             case "range": return "Range";
             case "if-range": return "If-Range";
-            case "if-none-match": return "If-None-Match";
-            case "if-modified-since": return "If-Modified-Since";
             case "accept": return "Accept";
             case "accept-language": return "Accept-Language";
             case "user-agent": return "User-Agent";
@@ -314,9 +320,6 @@ public class BypassWebViewClient extends BridgeWebViewClient {
         switch (status) {
             case 200: return "OK";
             case 206: return "Partial Content";
-            case 301: return "Moved Permanently";
-            case 302: return "Found";
-            case 304: return "Not Modified";
             case 404: return "Not Found";
             case 429: return "Too Many Requests";
             case 502: return "Bad Gateway";
