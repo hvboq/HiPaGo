@@ -9,19 +9,28 @@
  * header — so byte-range index/image reads and conditional requests reach
  * upstream intact.
  *
+ * Intentional Android difference: Android's BypassWebViewClient drops
+ * If-None-Match and If-Modified-Since because WebResourceResponse rejects 3xx
+ * (including 304 Not Modified), whereas the web proxy keeps them for 304.
+ *
  * Overwritten / dropped (case-insensitive):
+ *  - Authorization / Proxy-Authorization: never leak credentials from the
+ *    proxy origin to third-party CDNs.
  *  - Referer / Origin: replaced with the spoofed hitomi values so the
  *    browser's own cross-origin values can't leak through.
  *  - Accept-Encoding: dropped so bypass-core (rquest Chrome impersonation)
  *    owns content negotiation and transparently decompresses; forwarding it
  *    would hand back a compressed body and corrupt binary index reads.
- *  - Cookie + client-IP headers (x-forwarded-for, x-real-ip, forwarded):
- *    never forwarded — this is an ISP-bypass / privacy tool; our-origin
- *    cookies and the client IP must not leak to the third-party CDN.
+ *  - Cookie, Cookie2, and client-IP/proxy headers (x-forwarded-for,
+ *    x-forwarded-host, x-forwarded-proto, x-real-ip, x-client-ip,
+ *    x-originating-ip, x-cluster-client-ip, cf-connecting-ip, true-client-ip,
+ *    via, forwarded): never forwarded — this is an ISP-bypass / privacy tool;
+ *    our-origin cookies and client/proxy IP headers must not leak to the CDN.
  *  - Hop-by-hop / wrong-host / body-framing headers (host, connection,
  *    keep-alive, proxy-connection, transfer-encoding, te, upgrade,
  *    content-length): forwarding these breaks the upstream request.
- *  - Next.js infra headers (x-middleware-*, x-invoke-*): not client intent.
+ *  - Next.js infra headers (x-middleware-*, x-invoke-*, x-nextjs-*): not
+ *    client intent.
  */
 
 export const PROXY_SECURITY_HEADERS = {
@@ -46,10 +55,17 @@ const DENY = new Set<string>([
   'accept-encoding',
   // privacy: never leak our-origin cookies or the client IP to the CDN
   'cookie',
+  'cookie2',
   'x-forwarded-for',
   'x-forwarded-host',
   'x-forwarded-proto',
   'x-real-ip',
+  'x-client-ip',
+  'x-originating-ip',
+  'x-cluster-client-ip',
+  'cf-connecting-ip',
+  'true-client-ip',
+  'via',
   'forwarded',
   // hop-by-hop / wrong-host / body framing — forwarding these breaks the request
   'host',
